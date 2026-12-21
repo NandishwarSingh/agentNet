@@ -57,6 +57,7 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: macOS CI runs on the owner's Mac for every change (tools/ci-local.sh --report, a "macos (local)" commit status), and GitHub's macOS job only by hand as the final check: hosted macOS runners kept failing to start. Phase gates that say "CI green on macOS" count the local run.
 - 2026-12-22: Phase A took about 6 hours of work against the 21.5 h estimate, most of it in the ten Simple additions; nothing in it needed to move to another language.
 - 2026-12-22: Found in the phase B gate run: Apple's xcrun writes a cache to the per-user system temp folder, which worker and verifier sandboxes block. Harmless for that test, but it can break a test that compiles through Xcode. Opening the folder would give sandboxes a shared place to write, so it goes to C6 instead.
+- 2026-12-22: First step built by agentNet's own workers: C4, as task 2. Running the sandbox-free tests inside a worker's sandbox first found a Simple bug (is_dir needed read permission, so mkdir_p failed in any sandbox), fixed in simple-lang 8147508.
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 
 ## Phases
@@ -74,7 +75,7 @@ Those numbers are the baseline phase D is measured against.
 |---|---|
 | A | Done 2026-12-22: gate holds (add, ls and rm end to end; a real prompt on cc-c came back parsed with token counts; CI green on 2df5e90, Linux on GitHub and macOS on the owner's Mac) |
 | B | Done 2026-12-22: gate holds (a real task queued over MCP, done by cc-agent, checked by agentNet's own test run, one event line, no boss turns in between) |
-| C | Not started |
+| C | In progress: C1 and C4 done; C5 with a worker, C2 next |
 | D | Not started |
 
 ## Phase A: Foundation (about 21.5 h)
@@ -130,10 +131,10 @@ Exit: the gate above, with the task id, the event line and the boss's turn count
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| C1 | Add and remove workers mid-run | Removing a busy worker puts its task back in the queue with its partial diff and conversation, and the next worker continues from them; adding one makes it take queued work within a minute | 2 h | todo | core | |
+| C1 | Add and remove workers mid-run | Removing a busy worker puts its task back in the queue with its partial diff and conversation, and the next worker continues from them; adding one makes it take queued work within a minute | 2 h | done 2026-12-22: a1c2fd4; tests/scenarios/fleet.sh passes 13 checks three runs in a row: removing w1 halfway through a task leaves nothing of its run, keeps its partial change and last words and requeues the task; w2 added later takes it within a minute (1 s) and finishes it with both workers' changes in the diff; down keeps a halfway task's partial work; after a crash the service keeps it from the workspace left behind | core | |
 | C2 | Failures handled without the boss | Dropped connections are retried with backoff; a quota or usage limit pauses that worker until its reset time and moves its task; a crashed worker is restarted; each case has a test with the fake command-code | 3 h | todo | core | |
 | C3 | Follow-ups in the same conversation | Answering a task resumes the same worker conversation (`--resume`) so a review fix keeps its context; tested | 1 h | todo | core | |
-| C4 | Model and effort per worker | `agentNet add w2 --model <model> --effort <level>` sticks, can be overridden per task, and shows in `ls` | 1 h | todo | cli | |
+| C4 | Model and effort per worker | `agentNet add w2 --model <model> --effort <level>` sticks, can be overridden per task, and shows in `ls` | 1 h | done 2026-12-22: 2ba46d6, per-task model and effort (migration, agentNet task --model/--effort, MCP task_create, task_status, the service preferring the task's); built by agentNet itself as task 2 on cc-agent (10 turns, 42 tool calls, 657k tokens on DeepSeek V4.1 Flash), checked by agentNet's own test run, then reviewed and the full suite run before it went in; the fleet scenario checks a task's model reaches the worker. add --model/--effort and ls already worked since A11 | cli | |
 | C5 | Limits so the Mac stays usable | At most N workers run at once (configurable), each gets its own test port range, and a run of 4 workers keeps the Mac's load average under its core count | 1 h | todo | core | |
 | C6 | Security tests | Tasks that try to read another worker's home, write the boss's Claude config, reach the boss's MCP socket or plant instructions in their output all fail or are shown to the boss as plain data, and each attempt is logged | 2 h | todo | security | |
 
