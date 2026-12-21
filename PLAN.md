@@ -68,7 +68,7 @@ Those numbers are the baseline phase D is measured against.
 
 | Phase | State |
 |---|---|
-| A | In progress: A1 to A7 and A13 to A16 done (everything Simple needed); A8 next |
+| A | In progress: A1 to A10 and A13 to A16 done; A11 (add, ls, rm, adopting the existing sandboxes) next |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -100,9 +100,9 @@ Those numbers are the baseline phase D is measured against.
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| A8 | `agentNet` command skeleton | `agentNet help` lists up, down, add, rm, ls, status, logs and events; an unknown command exits 2 with a usage line; installed as ~/.local/bin/agentNet | 1 h | todo | cli | |
-| A9 | State in SQLite | workers, tasks and events tables created by timestamped migrations in one transaction; a second run changes nothing; tested | 1 h | todo | core | |
-| A10 | Worker sandboxes | `agentNet add w1` makes w1's sandbox from profiles kept in this repo, with its own home, test port range and no access to other sandboxes or the boss's config; a test inside w1 fails to read another worker's home | 2 h | todo | sandbox, security | |
+| A8 | `agentNet` command skeleton | `agentNet help` lists up, down, add, rm, ls, status, logs and events; an unknown command exits 2 with a usage line; installed as ~/.local/bin/agentNet | 1 h | done 2026-12-21: e6c7675, agentNet help lists up, down, add, rm, ls, status, logs and events (and exec since A10); no command or an unknown one prints the usage to stderr and exits 2; tests/cli checks each; make install puts it at ~/.local/bin/agentNet | cli | |
+| A9 | State in SQLite | workers, tasks and events tables created by timestamped migrations in one transaction; a second run changes nothing; tested | 1 h | done 2026-12-21: 7da0f40, src/db.simp applies pending migrations in one BEGIN IMMEDIATE transaction; tests/unit/db.simp shows a first open creates workers, tasks and events, a second run applies nothing, and a migration failing half way leaves no trace; leaks 0 | core | |
+| A10 | Worker sandboxes | `agentNet add w1` makes w1's sandbox from profiles kept in this repo, with its own home, test port range and no access to other sandboxes or the boss's config; a test inside w1 fails to read another worker's home | 2 h | done 2026-12-22: agentNet add makes a worker home and a 20-port block, and agentNet exec runs commands in its sandbox (profiles/*.sb embedded in the binary, plus generated lookup-only rules for the folders above the home and the worker's ports); tests/scenarios/sandbox.sh passes 14 checks on macOS, among them that w1 can't read w2's home, list the homes, read agentNet's state or the user's home, write outside its home, or reach w2's test port, and that it does reach the internet and its own port; local macOS run green on aa47144, GitHub Linux green (the scenario skips there) | sandbox, security | |
 | A11 | Add, list and remove workers | `agentNet add w1 --adopt <sandbox>` registers an existing worker sandbox with the Command Code login already in it (checked with `command-code status` inside the sandbox, no new login), and refuses while that sandbox's old worker is still running; `agentNet add w1` without `--adopt` makes a new sandbox and runs the login there once; `ls` shows each worker; `rm w1` stops and unregisters it and keeps its sandbox unless `--purge`. The first three workers are the old setup's three Command Code sandboxes, adopted | 1.5 h | todo | cli | |
 | A12 | Command Code runner | Runs one prompt headless in a worker's sandbox and turns its JSON event stream into a result: text, turns, tokens, exit code and the Command Code version that ran it; tested against a fake command-code that replays a recorded stream, including an error and a cap hit | 2 h | todo | core | |
 
