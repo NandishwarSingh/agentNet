@@ -67,7 +67,7 @@ Those numbers are the baseline phase D is measured against.
 
 | Phase | State |
 |---|---|
-| A | Started: A2 done (GPL-3.0) |
+| A | In progress: A1, A2, A3, A4 done; A5 (poll and non-blocking waits in Simple) doing |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -78,16 +78,16 @@ Those numbers are the baseline phase D is measured against.
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| A1 | Repository, CI and the Simple toolchain pin | CI builds with the pinned simple-lang commit and runs the tests on macOS and Linux on every push, and a deliberately broken test makes it fail | 2 h | todo | infra | |
+| A1 | Repository, CI and the Simple toolchain pin | CI builds with the pinned simple-lang commit and runs the tests on macOS and Linux on every push, and a deliberately broken test makes it fail | 2 h | done 2026-12-21: CI green on ubuntu and macos for ac06cc9 (run 50852425300), building simplec at the pinned simple-lang b06aec5; a branch with a deliberately wrong expected output failed both jobs with "FAIL version (output differs)" (run 50849350016) | infra | |
 | A2 | A licence | LICENSE is in the repo and the README names it | 10 min | done 2026-12-21: GPL-3.0, the owner's choice; LICENSE is GitHub's canonical GPL-3.0 text (675 lines) and the README names it | infra | owner |
-| A3 | Keep private things out | CI fails if a tracked file holds a home path, an email address, a token-shaped string or a sandbox's login files; a planted test file proves it | 1 h | todo | infra, security | |
+| A3 | Keep private things out | CI fails if a tracked file holds a home path, an email address, a token-shaped string or a sandbox's login files; a planted test file proves it | 1 h | done 2026-12-21: tools/privacy_check.sh runs in make test; tests/privacy plants a home path, an email, a token, a private key and a .commandcode/auth.json in scratch repos and all five are caught, a clean repo passes, and this repo passes | infra, security | |
 
 ### A.2 What Simple needs first
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| A4 | Gap list for agentNet in simple-lang | One simple-lang issue per missing piece, each with the agentNet step it unblocks | 1 h | todo | simple | |
-| A5 | Polling many pipes and non-blocking waits in Simple | A simple-lang example reads from 3 child processes at once with poll and reaps each with a non-blocking wait; examples pass on macOS and Linux CI, `leaks --atExit` shows 0, docs updated | 3 h | todo | simple | |
+| A4 | Gap list for agentNet in simple-lang | One simple-lang issue per missing piece, each with the agentNet step it unblocks | 1 h | done 2026-12-21: simple-lang #22 poll (A5), #23 proc_wait with WNOHANG (A5), #24 SIGTERM and SIGINT (A6), #25 JSON-RPC and MCP over stdio (A7, B5) | simple | |
+| A5 | Polling many pipes and non-blocking waits in Simple | A simple-lang example reads from 3 child processes at once with poll and reaps each with a non-blocking wait; examples pass on macOS and Linux CI, `leaks --atExit` shows 0, docs updated | 3 h | doing | simple | |
 | A6 | Signals in Simple | A simple-lang example catches SIGTERM and SIGINT, finishes its work and exits 0; same checks as A5 | 2 h | todo | simple | |
 | A7 | JSON-RPC and MCP over stdio in Simple | lib/mcp.simp serves initialize, tools/list and tools/call over stdio; an example tool server answers a scripted client and Claude Code lists its tools | 3 h | todo | simple | |
 
