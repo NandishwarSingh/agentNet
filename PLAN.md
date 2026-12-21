@@ -52,13 +52,14 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: Licence: GPL-3.0 (the owner's choice).
 - 2026-12-21: No new logins to start with: agentNet adopts the three existing Command Code worker sandboxes, whose logins all checked out with `command-code status` on 2026-12-21. Logins stay where they are; agentNet runs Command Code inside those sandboxes.
 - 2026-12-21: Command Code updates itself (1.96.0 to 1.100.1 happened on a plain status check, and the install is shared by every sandbox), so the runner records the version for each run and a change shows up in the results.
+- 2026-12-21: A full check of what agentNet needs from Simple found four more gaps beyond A5 to A7: process groups (A13), a child's stderr (A14), files and folders (A15) and full JSON text (A16), simple-lang #36 to #39. The rest of what agentNet needs is already in Simple or has a plain workaround (stderr writes through fd 2, a working folder through sh -c, dates from epoch ms, detaching through tmux or launchd).
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 
 ## Phases
 
 | Phase | Name | Time | Starts after | Gate |
 |---|---|---|---|---|
-| A | Foundation | about 16 h | now | `agentNet add w1`, `agentNet ls` and `agentNet rm w1` work end to end, a test prompt runs headless in w1's sandbox and comes back as a parsed result with token counts, and CI is green on macOS and Linux |
+| A | Foundation | about 21.5 h | now | `agentNet add w1`, `agentNet ls` and `agentNet rm w1` work end to end, a test prompt runs headless in w1's sandbox and comes back as a parsed result with token counts, and CI is green on macOS and Linux |
 | B | Tasks end to end | about 14 h | A | From a Claude Code session, a real task is created over MCP, done by a Command Code worker and checked by agentNet's own test run, with zero boss turns between creating it and the single event that says it passed |
 | C | A fleet that holds up | about 10 h | B | Chaos run: during a 5-task batch, remove a busy worker, add a new one, cut the network for 2 minutes and fake a quota hit; every task still ends done or failed with a reason, none lost and none run twice |
 | D | Mature and measured | about 8 h | C | A 10-task batch against the baseline above: boss input tokens per merged task at most half (10 million or less), zero check-ins that find nothing, and median time from done to verdict under 5 minutes |
@@ -72,7 +73,7 @@ Those numbers are the baseline phase D is measured against.
 | C | Not started |
 | D | Not started |
 
-## Phase A: Foundation (about 16 h)
+## Phase A: Foundation (about 21.5 h)
 
 ### A.1 Repository
 
@@ -90,6 +91,10 @@ Those numbers are the baseline phase D is measured against.
 | A5 | Polling many pipes and non-blocking waits in Simple | A simple-lang example reads from 3 child processes at once with poll and reaps each with a non-blocking wait; examples pass on macOS and Linux CI, `leaks --atExit` shows 0, docs updated | 3 h | done 2026-12-21: simple-lang 02d0222 adds lib/poll.simp (poll_fds, poll_ready for any revents bit) and proc_try_wait (WNOHANG); examples/poll.simp reads 3 children at once, times out on a silent pipe and reaps each without blocking, fd count unchanged, leaks 0, --no-opt identical; CI green on ubuntu and macos (run 50853931792, on 5354dfc which includes it) | simple | |
 | A6 | Signals in Simple | A simple-lang example catches SIGTERM and SIGINT, finishes its work and exits 0; same checks as A5 | 2 h | done 2026-12-21: simple-lang 5354dfc adds lib/signal.simp (signal_hold blocks, signal_take returns and consumes from the main loop, no handler) and makes proc_spawn start children with an empty signal mask; examples/signal.simp takes SIGTERM and SIGINT once each, a poll loop stops on a SIGTERM from another process and exits 0, and a child dies on kill -TERM (exit 143; with the old proc_spawn it ignored it and ran its full 5 s); leaks 0, CI green on ubuntu and macos (run 50853931792) | simple | |
 | A7 | JSON-RPC and MCP over stdio in Simple | lib/mcp.simp serves initialize, tools/list and tools/call over stdio; an example tool server answers a scripted client and Claude Code lists its tools | 3 h | todo | simple | |
+| A16 | Full JSON text in Simple | json_str_decoded turns every \\uXXXX escape into UTF-8, surrogate pairs included and a lone surrogate into U+FFFD, and a new json_quote(s) builds a JSON string; an example round-trips curly quotes, emoji and Hindi text byte for byte; simple-lang CI green on macOS and Linux | 1.5 h | todo | simple | |
+| A13 | Process groups in Simple | proc_spawn can start a child in its own process group and proc_kill_group signals all of it; an example kills a shell whose own children are sleeping, and none of them is left running; CI green on macOS and Linux | 1 h | todo | simple | |
+| A14 | A child's stderr in Simple | proc_spawn gives the child's stderr its own pipe; an example reads a child's stdout and stderr separately, proc_run behaves as before, and no fd leaks; CI green on macOS and Linux | 1 h | todo | simple | |
+| A15 | Files and folders in Simple | lib/fs.simp has mkdir_p, path_exists, is_dir, remove_file, remove_tree and rename, all returning errors as values; an example builds, renames and removes a nested tree and gets errors (not crashes) for missing paths; CI green on macOS and Linux | 2 h | todo | simple | |
 
 ### A.3 The command and the workers
 
