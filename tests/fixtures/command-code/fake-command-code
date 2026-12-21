@@ -31,7 +31,8 @@ case "$prompt" in
                 printf '%s' "$head"; sleep 0.02; printf '%s\n' "$tail"
             done < "$f/simple.ndjson" ;;
     noresult*) echo '{"type":"event","event":{"type":"turn_start"}}' ;;
-    edit*) echo "changed by the worker" >> README.md
+    edit*) mkdir -p .commandcode/taste && echo "taste" > .commandcode/taste/taste.md
+           echo "changed by the worker" >> README.md
            echo "a new file" > added.txt
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;

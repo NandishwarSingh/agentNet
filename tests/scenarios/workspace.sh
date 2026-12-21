@@ -39,6 +39,7 @@ ws1="$AGENTNET_HOME/boxes/w1/agentnet/tasks/1/repo"; ws2="$AGENTNET_HOME/boxes/w
 git -C "$ws1" remote | grep -q . && no "the clone still points at the source" || ok "the clone doesn't point back at the source repo"
 d1=$(db "SELECT diff_path FROM tasks WHERE id = 1")
 [ -f "$d1" ] && grep -q '^+changed by the worker' "$d1" && grep -q 'added.txt' "$d1" && ok "the diff has the edit and the new file" || no "diff content"
+grep -q '.commandcode' "$d1" && no "Command Code's own files are in the diff" || ok "Command Code's own files (.commandcode/) stay out of the diff"
 db "SELECT result FROM tasks WHERE id = 1" | grep -q 'hello from cc-c' && db "SELECT detail FROM events WHERE task_id = 1 AND kind = 'done'" | grep -q '2 file(s) changed' && ok "the result and the files-changed count are recorded" || no "result and count"
 git clone -q "$repo" "$tmp/check" && git -C "$tmp/check" checkout -q "$base2" && git -C "$tmp/check" apply --check "$d1" && ok "the diff applies to a fresh clone at the base" || no "diff applies"
 d2=$(db "SELECT diff_path FROM tasks WHERE id = 2")

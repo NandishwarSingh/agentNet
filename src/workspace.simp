@@ -1,6 +1,7 @@
 // A fresh workspace per task: a clone of the task's repo at its base
 // commit, inside the worker's home, and the worker's changes collected as
-// a diff against that base.
+// a diff against that base. Command Code's own files (.commandcode/, which
+// it writes into the project it works in) are excluded from the diff.
 //
 // Every git command on a workspace runs inside the worker's sandbox. The
 // worker controls its home, so from outside a symlink there could redirect
@@ -24,7 +25,8 @@ fn ws_prepare(w: Worker, t: Task) -> (str, error) {
     push(cmd, "-c");
     push(cmd, "set -e; rm -rf \"$1\"; mkdir -p \"$(dirname \"$1\")\"; " +
         "git clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"; cd \"$1\"; " +
-        "git -c advice.detachedHead=false checkout --quiet --detach \"$3\"; git remote remove origin");
+        "git -c advice.detachedHead=false checkout --quiet --detach \"$3\"; git remote remove origin; " +
+        "printf '.commandcode/\\n' >> .git/info/exclude");
     push(cmd, "sh");
     push(cmd, ws);
     push(cmd, t.repo);
