@@ -1,0 +1,139 @@
+# agentNet: plan
+
+agentNet runs a small team of coding agents on one Mac: one Claude Code session
+in charge, and any number of Command Code workers under it, each in its own
+sandbox. You start it with one command, add and remove workers while it runs,
+and the boss hears about a task only when it is finished, checked, failed or
+stuck. Finished means a 10-task batch runs through it with at most half the
+boss's token use per task of the old setup, no idle check-ins, and nothing lost
+when workers, the network or quotas fail.
+
+Written 2026-12-21. Estimates are focused hours of work.
+
+Rules for this file:
+
+- It is the source of truth. Every step is also a GitHub issue; after any
+  change here, run the sync (`plan_sync.py PLAN.md --apply`) and the issues
+  follow. Never change an issue by hand instead of this file.
+- A step is done only when its "Done when" holds as written, with the
+  evidence in its status. If it holds only in part, its status says which part.
+- Step IDs never change once given. A new step takes the next free number in
+  its phase, wherever it sits in the table; a dropped step stays, marked dropped.
+
+## Why rebuild
+
+The old setup (shell scripts, a shared CHAT.md, tmux, a watchdog that types
+into worker terminals) did real work: on its busiest day, 2026-12-21, about
+24 hours, three workers delivered 81 tasks and wrote roughly 85% of about
+52,000 added lines. But it was expensive to run:
+
+- The boss read about 1.64 billion tokens that day, about 20 million per
+  delivered task.
+- 316 timed check-ins mostly ended in "nothing changed" and used 27.5% of the
+  boss's input; watcher notifications used another 30%.
+- Only 22% of the boss's tool calls were reviewing and merging. About 45%
+  were chat reads and posts, snapshots, and reading or nudging worker screens.
+- Median time from a worker's "done" to the boss's verdict: 6, 17 and 36
+  minutes for the three workers.
+- Workers stalled on frozen terminals, dropped connections and quotas, and
+  the watchdog had to nudge 44 times and retry 54 times.
+
+Those numbers are the baseline phase D is measured against.
+
+## Decisions
+
+- 2026-12-21: One boss (Claude Code, outside any sandbox) and workers that run Command Code headless (`command-code -p --output-format json`), one sandbox each. No screen scraping, no typing into terminals, no shared chat as the transport.
+- 2026-12-21: The command is `agentNet`. `agent` is taken on this Mac by another tool's CLI.
+- 2026-12-21: The repository is public.
+- 2026-12-21: Written in Simple. Anything general it is missing (polling many pipes, non-blocking waits, signals, a JSON-RPC and MCP server over stdio) is added to simple-lang as a library, by Simple's own rules, before agentNet uses it.
+- 2026-12-21: The boss builds phases A and B itself. From phase C on, agentNet's own workers build parts of it, which doubles as the real-work test.
+- 2026-12-21: macOS first. Worker sandboxes use sandbox-exec profiles, so they need macOS; the pure logic is tested on Linux in CI too.
+- 2026-12-21: Worker output is data, never instructions to the boss. Worker logins stay in each worker's own sandbox and never leave it.
+
+## Phases
+
+| Phase | Name | Time | Starts after | Gate |
+|---|---|---|---|---|
+| A | Foundation | about 16 h | now | `agentNet add w1`, `agentNet ls` and `agentNet rm w1` work end to end, a test prompt runs headless in w1's sandbox and comes back as a parsed result with token counts, and CI is green on macOS and Linux |
+| B | Tasks end to end | about 14 h | A | From a Claude Code session, a real task is created over MCP, done by a Command Code worker and checked by agentNet's own test run, with zero boss turns between creating it and the single event that says it passed |
+| C | A fleet that holds up | about 10 h | B | Chaos run: during a 5-task batch, remove a busy worker, add a new one, cut the network for 2 minutes and fake a quota hit; every task still ends done or failed with a reason, none lost and none run twice |
+| D | Mature and measured | about 8 h | C | A 10-task batch against the baseline above: boss input tokens per merged task at most half (10 million or less), zero check-ins that find nothing, and median time from done to verdict under 5 minutes |
+
+## Where it stands on 2026-12-21
+
+| Phase | State |
+|---|---|
+| A | Not started: the plan is written |
+| B | Not started |
+| C | Not started |
+| D | Not started |
+
+## Phase A: Foundation (about 16 h)
+
+### A.1 Repository
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| A1 | Repository, CI and the Simple toolchain pin | CI builds with the pinned simple-lang commit and runs the tests on macOS and Linux on every push, and a deliberately broken test makes it fail | 2 h | todo | infra | |
+| A2 | A licence | LICENSE is in the repo and the README names it | 10 min | todo | infra | owner |
+| A3 | Keep private things out | CI fails if a tracked file holds a home path, an email address, a token-shaped string or a sandbox's login files; a planted test file proves it | 1 h | todo | infra, security | |
+
+### A.2 What Simple needs first
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| A4 | Gap list for agentNet in simple-lang | One simple-lang issue per missing piece, each with the agentNet step it unblocks | 1 h | todo | simple | |
+| A5 | Polling many pipes and non-blocking waits in Simple | A simple-lang example reads from 3 child processes at once with poll and reaps each with a non-blocking wait; examples pass on macOS and Linux CI, `leaks --atExit` shows 0, docs updated | 3 h | todo | simple | |
+| A6 | Signals in Simple | A simple-lang example catches SIGTERM and SIGINT, finishes its work and exits 0; same checks as A5 | 2 h | todo | simple | |
+| A7 | JSON-RPC and MCP over stdio in Simple | lib/mcp.simp serves initialize, tools/list and tools/call over stdio; an example tool server answers a scripted client and Claude Code lists its tools | 3 h | todo | simple | |
+
+### A.3 The command and the workers
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| A8 | `agentNet` command skeleton | `agentNet help` lists up, down, add, rm, ls, status, logs and events; an unknown command exits 2 with a usage line; installed as ~/.local/bin/agentNet | 1 h | todo | cli | |
+| A9 | State in SQLite | workers, tasks and events tables created by timestamped migrations in one transaction; a second run changes nothing; tested | 1 h | todo | core | |
+| A10 | Worker sandboxes | `agentNet add w1` makes w1's sandbox from profiles kept in this repo, with its own home, test port range and no access to other sandboxes or the boss's config; a test inside w1 fails to read another worker's home | 2 h | todo | sandbox, security | |
+| A11 | Add, list and remove workers | `agentNet add w1` runs Command Code's login inside w1's sandbox once and records w1 as ready; `ls` shows it; `rm w1` stops and unregisters it and keeps its sandbox unless `--purge` | 1 h | todo | cli | owner |
+| A12 | Command Code runner | Runs one prompt headless in a worker's sandbox and turns its JSON event stream into a result: text, turns, tokens, exit code; tested against a fake command-code that replays a recorded stream, including an error and a cap hit | 2 h | todo | core | |
+
+Exit: the gate above, run on this Mac and recorded in A12's status.
+
+## Phase B: Tasks end to end (about 14 h)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| B1 | Tasks and a queue | A task (repo, base commit, instructions, test command, worker or any) goes queued, running, then done, failed or needs-input; state survives a restart; tested | 2 h | todo | core | |
+| B2 | The background service | `agentNet up` starts it once (a second start says it is running), it hands queued tasks to idle workers one at a time each, and `agentNet down` stops it and its workers cleanly | 3 h | todo | core | |
+| B3 | A fresh workspace per task | Each task gets its own clone of the repo at its base commit inside the worker's sandbox, and its result is a diff against that base; no two tasks share a folder | 2 h | todo | core | |
+| B4 | agentNet checks the work itself | The diff is applied to a clean checkout and the task's test command runs in a separate sandbox with no logins; a deliberately broken diff ends as failed with the failing test's name, and a good one as passed | 3 h | todo | core, security | |
+| B5 | MCP tools for the boss | Claude Code can list, add and remove workers and create, inspect, cancel and answer tasks through agentNet's MCP server; tested with a scripted client and by Claude Code itself | 2 h | todo | mcp | |
+| B6 | One event per thing that needs the boss | `agentNet events` prints a line only for passed, failed, needs-input and worker-down; idle time prints nothing; the boss watches it with one Monitor instead of timed check-ins | 1 h | todo | core | |
+| B7 | One command starts everything | `agentNet up` starts the service and the boss's Claude Code session (outside any sandbox) with the MCP server and the boss's instructions already set; `agentNet down` ends both | 1 h | todo | cli | |
+
+Exit: the gate above, with the task id, the event line and the boss's turn count in B7's status.
+
+## Phase C: A fleet that holds up (about 10 h)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| C1 | Add and remove workers mid-run | Removing a busy worker puts its task back in the queue with its partial diff and conversation, and the next worker continues from them; adding one makes it take queued work within a minute | 2 h | todo | core | |
+| C2 | Failures handled without the boss | Dropped connections are retried with backoff; a quota or usage limit pauses that worker until its reset time and moves its task; a crashed worker is restarted; each case has a test with the fake command-code | 3 h | todo | core | |
+| C3 | Follow-ups in the same conversation | Answering a task resumes the same worker conversation (`--resume`) so a review fix keeps its context; tested | 1 h | todo | core | |
+| C4 | Model and effort per worker | `agentNet add w2 --model <model> --effort <level>` sticks, can be overridden per task, and shows in `ls` | 1 h | todo | cli | |
+| C5 | Limits so the Mac stays usable | At most N workers run at once (configurable), each gets its own test port range, and a run of 4 workers keeps the Mac's load average under its core count | 1 h | todo | core | |
+| C6 | Security tests | Tasks that try to read another worker's home, write the boss's Claude config, reach the boss's MCP socket or plant instructions in their output all fail or are shown to the boss as plain data, and each attempt is logged | 2 h | todo | security | |
+
+Exit: the chaos run in the gate, with each task's end state in C6's status.
+
+## Phase D: Mature and measured (about 8 h)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| D1 | Usage and cost per task and worker | `agentNet stats` shows tokens, turns, time and retries per task and per worker for a day, from the recorded event streams | 2 h | todo | core | |
+| D2 | Live status view | `agentNet status --watch` shows workers, their tasks and the queue, updating within 2 seconds of a change | 2 h | todo | cli | |
+| D3 | Install and docs | On a Mac with Simple's toolchain, Command Code and Claude Code installed, `./install.sh` sets agentNet up and the README walks through the first task; someone else follows it unaided | 2 h | todo | docs | |
+| D4 | Move over from the old setup | The old shell scripts, shared chat, tmux nudging and watchdog are retired, existing worker sandboxes are adopted with their logins, and nothing of the old setup runs | 1 h | todo | infra | owner |
+| D5 | Benchmark against the old setup | The same kind of 10-task batch runs through agentNet and the gate's three numbers are measured and written here | 1 h | todo | core | |
+
+Exit: the gate above, with the measured numbers in D5's status.
