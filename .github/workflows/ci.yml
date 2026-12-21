@@ -1,17 +1,34 @@
 name: ci
 
+# Linux runs on every push. macOS runs only when started by hand (the final
+# check before a release or the end of a phase): hosted macOS runners are
+# often slow to get or never start, so macOS is checked on the owner's Mac
+# for every change instead, with tools/ci-local.sh.
+
 on:
   push:
   pull_request:
   workflow_dispatch:
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the Simple toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain
+          key: simple-${{ runner.os }}-${{ hashFiles('toolchain/simple.ref') }}
+      - name: Build the pinned Simple compiler
+        run: sh tools/toolchain.sh
+      - name: Build and test
+        run: make test
+
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
