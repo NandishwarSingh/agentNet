@@ -1,27 +1,312 @@
 # agentNet
 
-A harness for running a small team of coding agents on one Mac. One Claude
-Code session is in charge. Command Code workers do the tasks, each in its own
-sandbox, and you can add or remove workers while it runs.
+agentNet runs a small team of coding agents on one Mac: a Claude Code session
+plans the work and reviews it, and Command Code workers do the tasks, each in
+its own macOS sandbox.
 
+The boss reaches agentNet through MCP tools, and workers run Command Code
+headless, so nothing types into terminals or reads screens. Every task gets a
+fresh clone of the repo at a fixed commit, the worker's changes come back as a
+diff, and agentNet runs the task's test command on that diff in a separate
+sandbox before the boss looks at it. The boss hears about a task only when its
+check passed or failed, it failed outright, or a worker went down, so it never
+checks in on a timer. agentNet is written in
+[Simple](https://github.com/NandishwarSingh/simple-lang), a small compiled
+language; the build fetches its compiler at a pinned commit.
+
+```mermaid
+flowchart LR
+    boss["Boss (Claude Code)"] -->|MCP tools| db[("agentNet state in SQLite")]
+    db --> svc["agentNet service"]
+    svc --> w1["Worker w1 in its sandbox"]
+    svc --> w2["Worker w2 in its sandbox"]
+    svc -->|diff and test command| ver["Verifier in its own sandbox"]
+    svc -->|results and verdicts| db
+    db -->|agentNet events| boss
 ```
-agentNet up            start the service and the boss session
-agentNet add w1        new worker (asks you to log in to Command Code once)
-agentNet ls            workers, what they're doing, the queue
-agentNet rm w1         stop and remove a worker
-agentNet down          stop everything
+
+## Requirements
+
+- macOS. Workers run in `sandbox-exec` sandboxes, so there's no Linux version.
+  Tested on macOS 26 on Apple silicon.
+- The Xcode command line tools (`xcode-select --install`) for git, make and
+  the C and C++ compilers. sqlite3 comes with macOS. The first build fetches
+  simple-lang from GitHub, so it needs the network.
+- [Command Code](https://commandcode.ai/docs) for the workers, and an account
+  for each worker to log in with. It's the `command-code` npm package and
+  needs Node 22 or newer, installed under /opt/homebrew or /usr/local. A
+  worker's sandbox can't see anything in your home folder, so a Node from nvm
+  (in ~/.nvm) won't work for workers.
+- [Claude Code](https://code.claude.com/docs/en/overview) (`claude`) for the
+  boss. Without it, `agentNet up --no-boss` runs everything else and you queue
+  tasks yourself.
+
+## Install
+
+```sh
+git clone https://github.com/NandishwarSingh/agentNet.git
+cd agentNet
+./install.sh
 ```
 
-The boss talks to agentNet through MCP tools: create a task, check it, read
-the result, answer a worker, cancel. Workers run Command Code headless, so
-there's no screen scraping or typing into terminals. Every task gets a fresh
-clone at a fixed commit, and agentNet runs the task's tests on the diff in a
-separate sandbox before the boss ever looks at it. The boss only hears about
-a task when it passed, failed, needs an answer, or its worker went down.
+install.sh checks for the tools above and lists what's missing, builds the
+Simple compiler at the commit in `toolchain/simple.ref` (into `.toolchain/`),
+builds agentNet and installs it as `~/.local/bin/agentNet`. It warns, without
+stopping, when command-code or claude is missing or where workers can't see
+it, and when `~/.local/bin` isn't on your PATH. The first run took 11 seconds
+on an Apple silicon Mac; running it again, after a `git pull` say, takes under
+a second. `PREFIX=/usr/local ./install.sh` installs into /usr/local/bin.
 
-It's written in [Simple](https://github.com/NandishwarSingh/simple-lang).
+State lives in `~/.agentnet` (or `$AGENTNET_HOME`). To uninstall, run
+`agentNet down` and delete `~/.local/bin/agentNet` and `~/.agentnet`, which
+also deletes the workers agentNet made, logins included.
+
+## Add a worker
+
+A worker is a folder that Command Code uses as its home, with a Command Code
+login in it. If you already have one, adopt it:
+
+```sh
+agentNet add w1 --adopt ~/Sandboxes/cc1
+```
+
+agentNet runs `command-code status` inside the sandbox and refuses a folder
+that isn't logged in. It also refuses while any Command Code that it didn't
+start is running on the Mac: it can't tell which sandbox such a process uses,
+and two programs must never drive one worker. The login stays in the folder.
+
+Or make a new one:
+
+```sh
+agentNet add w1
+```
+
+This makes `~/.agentnet/boxes/w1` and runs `command-code login` inside the new
+sandbox, in your terminal. With `--no-login` you can do that later with
+`agentNet exec w1 command-code login`.
+
+> [!IMPORTANT]
+> A new worker still shows `needs-login` in `agentNet ls` after you log in
+> (agentNet doesn't check again yet), and gets no tasks in that state. Adopt
+> it once to fix that; after this, `rm --purge` won't delete the folder.
+>
+> ```sh
+> agentNet rm w1
+> agentNet add w1 --adopt ~/.agentnet/boxes/w1
+> ```
+
+`agentNet ls` shows each worker with its state, test ports, model and sandbox.
+A worker can have its own model and reasoning effort (`--model`, `--effort` on
+`add`), and a task can override both. To check that a worker really works,
+`agentNet run w1 "Reply with the word ready"` runs one prompt in its sandbox
+and prints the outcome, turns and tokens. Each worker gets 20 test ports on
+localhost (47800 up, in `TEST_PORT_LO` and `TEST_PORT_HI`) that only it can
+reach. At most 4 workers run at once; `agentNet set max-workers 2` changes that.
+
+## Start it
+
+Start it from the repository you want to work on, since the boss works in
+the folder it starts in:
+
+```sh
+cd ~/code/myproject
+agentNet up
+```
+
+`up` starts the background service, then opens Claude Code in this terminal
+as the boss, with agentNet's MCP tools and the boss's instructions
+([boss/instructions.md](boss/instructions.md)) already set. Running `up` again
+is safe: it says what's already running and starts only what isn't. Quitting
+Claude Code leaves the service running.
+
+```sh
+agentNet up --no-boss   # only the service; queue tasks by hand
+agentNet down           # stop the boss, the service and every run
+```
+
+`down` stops running tasks and puts them back in the queue with their partial
+work, and the next `up` carries on with them. The service logs what it does to
+`~/.agentnet/service.log`.
+
+## Your first task
+
+### With the boss
+
+Tell the boss what you want and how to check it, in plain words:
+
+```text
+Make ./build.sh --clean delete the build folder before building. Check it with sh tests/run.sh.
+```
+
+Its instructions have it start a Monitor on `agentNet events`, queue the task
+with `task_create`, and wait for the event line instead of polling. When
+"task 1 passed its check" arrives, it reads the diff, the test output and the
+worker's summary with `task_result`, applies the diff with `git apply` and
+commits it the way the repo does. When a check fails, it sends the task back
+with specific feedback through `task_answer`. agentNet pre-approves only its
+own tools, so anything else, like that `git apply`, goes through your usual
+Claude Code permission settings. The boss's tools are `worker_list`,
+`worker_add`, `worker_remove`, `task_create`, `task_list`, `task_status`,
+`task_result`, `task_cancel` and `task_answer`.
+
+### By hand
+
+The same steps work from any terminal while the service runs.
+
+1. Queue the task. `--repo` is a git repository on this Mac, and `--test` is
+   a command run at its root. The worker starts from HEAD unless you give
+   `--base`; `--worker`, `--model` and `--effort` are optional.
+
+   ```sh
+   agentNet task "Make ./build.sh --clean delete the build folder before building" --repo . --test "sh tests/run.sh"
+   ```
+
+   It prints `queued task 1 for any worker:` with the repo and the commit.
+
+2. Wait for the verdict. From the moment it starts, `agentNet events` prints
+   one line for each thing that needs you and nothing in between (Ctrl-C to
+   stop):
+
+   ```console
+   $ agentNet events
+   2026-12-21T21:50:25.242Z task 1 passed its check
+   ```
+
+   A failed check reads `task 1 failed its check: sh tests/run.sh exited 1`.
+   `agentNet events --since 0 --once` prints every line so far and exits.
+
+3. `agentNet tasks` lists every task with its state and worker, and
+   `--state done` shows one state. `done` there means the worker finished;
+   the event above is the check's verdict.
+
+4. Review it. Task 1's files are in `~/.agentnet/tasks/1/`: `changes.diff`,
+   `verify.log` with the test's output, and `events.ndjson` with the worker's
+   whole Command Code session. Its summary and verdict are in the database:
+
+   ```sh
+   less ~/.agentnet/tasks/1/changes.diff
+   sqlite3 ~/.agentnet/agentnet.db "SELECT verify, result FROM tasks WHERE id = 1"
+   ```
+
+5. Take it or send it back. Nothing gets committed for you, so apply the diff
+   and commit it yourself:
+
+   ```sh
+   git apply ~/.agentnet/tasks/1/changes.diff
+   ```
+
+   Or answer with feedback. If the worker that did it is still there, it
+   continues the same Command Code conversation in the workspace it left;
+   otherwise another worker starts from the changes so far.
+
+   ```sh
+   agentNet answer 1 "Also print which folder was deleted, and add a test for --clean"
+   ```
+
+   It says the task is back in the queue for w1, continuing its
+   conversation, and you're back at step 2. `agentNet cancel 1` drops a
+   task, and `agentNet verify 1` runs the check again.
+
+[docs/tasks.md](docs/tasks.md) covers the rest of a task's life: the states,
+what the worker is told, the workspace, the check and the time limits.
+
+## When things fail
+
+agentNet sorts these out by itself, keeping the task's partial work each
+time. It tells them apart by the run's error text and stderr only, never the
+worker's own words, so a task about rate limits can't pause its worker.
+
+- A dropped connection is retried after 30 seconds, then 1, 2 and 4 minutes.
+  The fifth failure fails the task.
+- A usage or rate limit pauses that worker until the reset time in Command
+  Code's message (30 minutes if there's none), gives the task to another
+  worker and sends one `worker w1 is down` line. The worker comes back by
+  itself.
+- A crash (the run was killed or ended without a result) runs again after 5
+  and then 10 seconds. The third one fails the task.
+- Anything else fails the task with its reason, like the 100-turn cap or the
+  30-minute limit on a run.
+- `agentNet rm w1` on a busy worker stops its run and requeues the task with
+  its changes and last message, for the next worker to finish. The sandbox
+  stays unless you add `--purge`.
+- If the service dies, the next `agentNet up` requeues what was running.
+
+## Security model
+
+A worker reads the system folders and its own home and writes only to its
+home, so it can't see your home, other workers or agentNet's state. It reaches
+the internet but nothing on this Mac beyond its own test ports, and starts
+with an empty environment, so no tokens or keys from your shell. Command Code
+runs with `--yolo` in there: the sandbox is the limit, not prompts.
+
+The check doesn't trust the worker: the diff goes onto a fresh clone and the
+test runs in a separate verifier sandbox with no logins. Whatever a worker or
+its code wrote reaches the boss fenced and labelled as data, and the boss is
+told never to follow instructions in it. agentNet opens no network port.
+
+Not covered: the boss is Claude Code running as you, outside any sandbox, and
+a diff you apply is code you'll run, so read it. A worker could also send its
+workspace (your repo at the base commit) anywhere on the internet. More, with
+the tests behind each claim, in [docs/security.md](docs/security.md).
+
+## Commands
+
+```text
+up [--no-boss]        start the service, then the boss (Claude Code) here
+down                  stop the service, the boss and every worker
+add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
+                      add a worker (and log it in), or adopt a sandbox
+rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
+ls                    workers and what they are doing
+run <name> "<prompt>" [--max-turns N] [--timeout S]
+                      run one prompt on a worker now and show the result
+exec <name> [--] <command> [args...]
+                      run a command in a worker's sandbox
+task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>] [--model <m>] [--effort <e>]
+                      queue a task
+tasks [--state <state>]  the tasks and where each stands
+cancel <task>         cancel a task
+answer <task> "<text>"  answer a task, or send it back with feedback
+verify <task>         check a done task's work again
+status                workers, tasks and the queue
+logs <task>           a task's output so far
+events [--since <id>] [--once]
+                      follow the events that need the boss, one line each
+set <name> <value>    change a setting (max-workers, 1 to 64)
+get <name>            show a setting
+mcp                   the boss's tools over MCP (stdin and stdout)
+help                  this text
+version               print the version
+```
+
+That's `agentNet help` without its first line. `status` and `logs` aren't
+built yet (PLAN.md D2 and B1) and exit 3. Other exit codes: 0 when it worked,
+1 when the command failed, 2 for bad usage. Where agentNet keeps each file is
+in [docs/tasks.md](docs/tasks.md#files).
+
+## Status
+
+Phases A to C of [PLAN.md](PLAN.md) are done: sandboxed workers, tasks end to
+end over MCP with agentNet's own check, and a fleet that held up in a 5-task
+test with fake workers (a busy worker removed, one added, a simulated 2-minute
+network cut, a usage limit) and on real workers through a removal and a
+resumed follow-up. One C5 figure, the load with 4 workers, waits on a fourth
+login. Phase D is this install script and docs (D3), then stats, a live
+status view, retiring the old setup and the benchmark.
+
+Known gaps: `status` and `logs` aren't built, a new worker needs the adopt
+step above, and nothing puts a task in `needs-input` yet, so a worker can't
+stop to ask a question.
+
+## Building and testing
+
+```sh
+make build/agentNet    # build into build/
+make test              # CLI, unit, scenario and privacy tests
+sh tools/ci-local.sh   # the same in a clean clone of HEAD
+```
+
+Scenario tests need macOS and use a fake Command Code, so no logins; some use
+the workers' test ports, so run one at a time. GitHub CI runs Linux.
 
 Licence: GPL-3.0, see [LICENSE](LICENSE).
-
-Status: being built. The plan, with every step and how it gets checked, is in
-[PLAN.md](PLAN.md) and mirrored to the issues.
