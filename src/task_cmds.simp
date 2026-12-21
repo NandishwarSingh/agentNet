@@ -29,7 +29,7 @@ fn one_line(s: str, max: int) -> str {
     return out;
 }
 
-// agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>]
+// agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>] [--model <m>] [--effort <e>]
 fn cmd_task(args: list str) -> int {
     let mut t = task_none();
     let mut repo = "";
@@ -37,12 +37,14 @@ fn cmd_task(args: list str) -> int {
     let mut i = 0;
     while (i < len(args)) {
         let a = args[i];
-        if (a == "--repo" || a == "--base" || a == "--test" || a == "--worker") {
+        if (a == "--repo" || a == "--base" || a == "--test" || a == "--worker" || a == "--model" || a == "--effort") {
             if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
             if (a == "--repo") { repo = args[i + 1]; }
             if (a == "--base") { base = args[i + 1]; }
             if (a == "--test") { t.test_cmd = args[i + 1]; }
             if (a == "--worker") { t.want_worker = args[i + 1]; }
+            if (a == "--model") { t.model = args[i + 1]; }
+            if (a == "--effort") { t.effort = args[i + 1]; }
             i = i + 2;
         } else if (len(a) > 0 && a[0] == '-') {
             return usage_error("task: unknown option " + a);
@@ -57,7 +59,7 @@ fn cmd_task(args: list str) -> int {
     if (repo == "") { return usage_error("task: which repo? --repo <path>"); }
     let (db, _dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet task: " + oe.msg); return 1; }
-    let (id, msg, qe) = queue_task(db, t.instructions, repo, base, t.test_cmd, t.want_worker);
+    let (id, msg, qe) = queue_task(db, t.instructions, repo, base, t.test_cmd, t.want_worker, t.model, t.effort);
     let _c = db_close(db);
     if (qe != ok) { eprint("agentNet task: " + qe.msg); return 1; }
     let _i = id;
@@ -68,7 +70,7 @@ fn cmd_task(args: list str) -> int {
 // Queue a task: the repo must be a git repo, `base` (HEAD if "") is
 // resolved to a full commit id, and a named worker must exist. Returns the
 // id and a one-line description.
-fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str, worker: str) -> (int, str, error) {
+fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str, worker: str, model: str, effort: str) -> (int, str, error) {
     if (len(str_trim(instructions)) == 0) { return 0, "", fail("the task has no instructions"); }
     let mut base = base_in;
     if (base == "") { base = "HEAD"; }
@@ -86,6 +88,8 @@ fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str,
     t.base = sha;
     t.test_cmd = test_cmd;
     t.want_worker = worker;
+    t.model = model;
+    t.effort = effort;
     let (id, ce) = task_create(db, t);
     if (ce != ok) { return 0, "", ce; }
     let mut who = "any worker";

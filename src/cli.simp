@@ -22,7 +22,7 @@ fn usage() -> str {
         "                        run one prompt on a worker now and show the result\n" +
         "  exec <name> [--] <command> [args...]\n" +
         "                        run a command in a worker's sandbox\n" +
-        "  task \"<instructions>\" --repo <path> [--base <rev>] [--test \"<cmd>\"] [--worker <name>]\n" +
+        "  task \"<instructions>\" --repo <path> [--base <rev>] [--test \"<cmd>\"] [--worker <name>] [--model <m>] [--effort <e>]\n" +
         "                        queue a task\n" +
         "  tasks [--state <state>]  the tasks and where each stands\n" +
         "  cancel <task>         cancel a task\n" +

@@ -30,15 +30,18 @@ struct Task {
     created_at: int,
     started_at: int,
     finished_at: int,
+    model: str,
+    effort: str,
 }
 
 fn task_none() -> Task {
     return Task { id: 0, repo: "", base: "", instructions: "", test_cmd: "", want_worker: "", worker: "",
-        state: "", session: "", result: "", diff_path: "", verify: "", created_at: 0, started_at: 0, finished_at: 0 };
+        state: "", session: "", result: "", diff_path: "", verify: "", created_at: 0, started_at: 0, finished_at: 0,
+        model: "", effort: "" };
 }
 
 fn task_cols() -> str {
-    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at";
+    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort";
 }
 
 fn task_row(st: Stmt) -> Task {
@@ -47,6 +50,7 @@ fn task_row(st: Stmt) -> Task {
         test_cmd: column_text(st, 4), want_worker: column_text(st, 5), worker: column_text(st, 6), state: column_text(st, 7),
         session: column_text(st, 8), result: column_text(st, 9), diff_path: column_text(st, 10), verify: column_text(st, 11),
         created_at: column_int(st, 12), started_at: column_int(st, 13), finished_at: column_int(st, 14),
+        model: column_text(st, 15), effort: column_text(st, 16),
     };
 }
 
@@ -77,7 +81,7 @@ fn task_create(db: Db, t: Task) -> (int, error) {
     }
     let be = db_exec(db, "BEGIN IMMEDIATE");
     if (be != ok) { return 0, be; }
-    let (st, pe) = db_prepare(db, "INSERT INTO tasks (repo, base, instructions, test_cmd, want_worker, state, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)");
+    let (st, pe) = db_prepare(db, "INSERT INTO tasks (repo, base, instructions, test_cmd, want_worker, state, created_at, model, effort) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)");
     if (pe != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, pe; }
     let _1 = bind_text(st, 1, t.repo);
     let _2 = bind_text(st, 2, t.base);
@@ -85,6 +89,8 @@ fn task_create(db: Db, t: Task) -> (int, error) {
     let _4 = bind_text(st, 4, t.test_cmd);
     let _5 = bind_text(st, 5, t.want_worker);
     let _6 = bind_int(st, 6, unix_ms());
+    let _7 = bind_text(st, 7, t.model);
+    let _8 = bind_text(st, 8, t.effort);
     let (_rc, se) = step(st);
     let _f = finalize(st);
     if (se != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, se; }

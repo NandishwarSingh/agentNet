@@ -63,7 +63,9 @@ fn mcp_tools_list() -> list McpTool {
             prop("repo", "string", "path of a git repository on this Mac") + "," +
             prop("base", "string", "commit, branch or tag to start from; HEAD if left out") + "," +
             prop("test", "string", "command run at the repo root to check the work, e.g. make test") + "," +
-            prop("worker", "string", "a specific worker; any free one if left out"), "\"instructions\",\"repo\"")));
+            prop("worker", "string", "a specific worker; any free one if left out") + "," +
+            prop("model", "string", "Command Code model for this task, overriding the worker's") + "," +
+            prop("effort", "string", "reasoning effort for this task, overriding the worker's"), "\"instructions\",\"repo\"")));
     push(t, mcp_tool("task_list", "List tasks, oldest first, optionally only those in one state (queued, running, done, failed, needs-input, cancelled).",
         schema(prop("state", "string", "only tasks in this state"), "")));
     push(t, mcp_tool("task_status", "One task's state, worker, check verdict and the start of its result.", schema(prop("id", "integer", "task id"), "\"id\"")));
@@ -133,7 +135,9 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let (base, _hb) = a_str(call.args, "base");
         let (test, _ht) = a_str(call.args, "test");
         let (worker, _hw) = a_str(call.args, "worker");
-        let (_id, msg, qe) = queue_task(db, ins, repo, base, test, worker);
+        let (model, _hm) = a_str(call.args, "model");
+        let (effort, _he) = a_str(call.args, "effort");
+        let (_id, msg, qe) = queue_task(db, ins, repo, base, test, worker, model, effort);
         if (qe != ok) { return qe.msg, true; }
         return msg, false;
     }
@@ -163,6 +167,7 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         if (w == "") { w = "-"; }
         let mut out = "task " + str(t.id) + ": " + t.state + ", worker " + w + ", base " + substr(t.base, 0, 12) + "\n" +
             "created " + when(t.created_at) + ", started " + when(t.started_at) + ", finished " + when(t.finished_at) + "\n";
+        if (t.model != "" || t.effort != "") { out = out + "model: " + t.model + ", effort: " + t.effort + "\n"; }
         if (t.verify != "") { out = out + "check: " + first_lines(t.verify, 3) + "\n"; }
         else if (t.state == "done") { out = out + "check: still running\n"; }
         if (t.result != "") { out = out + untrusted("result, first lines", first_lines(t.result, 8)); }

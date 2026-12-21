@@ -204,7 +204,9 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         }
         let mut o = run_opts();
         o.model = w.model;
+        if (t.model != "") { o.model = t.model; }
         o.effort = w.effort;
+        if (t.effort != "") { o.effort = t.effort; }
         o.log_path = tdir + "/events.ndjson";
         o.dir = ws;
         let (h, se) = run_start(w.name, w.sandbox, w.port_lo, task_prompt(t, ws), o);

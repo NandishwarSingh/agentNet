@@ -75,6 +75,11 @@ fn migrations() -> list Migration {
         name: "20261222020000_boss",
         sql: "CREATE TABLE boss (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL, proc_start TEXT NOT NULL, started_at INTEGER NOT NULL);",
     });
+    push(out, Migration {
+        name: "20261222030000_task_model_effort",
+        sql: "ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT '';",
+    });
     return out;
 }
 
