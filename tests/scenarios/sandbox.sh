@@ -16,7 +16,7 @@ check() { # name, expected (yes/no), command...
     if [ "$(cat "$tmp/rc")" = 0 ]; then got=yes; else got=no; fi
     if [ "$got" = "$want" ]; then echo "PASS sandbox: $name"; else echo "FAIL sandbox: $name (wanted $want)"; sed 's/^/  /' "$tmp/out" | head -3; fail=1; fi
 }
-"$bin" add w1 > /dev/null && "$bin" add w2 > /dev/null || { echo "FAIL sandbox: add"; exit 1; }
+"$bin" add w1 --no-login > /dev/null && "$bin" add w2 --no-login > /dev/null || { echo "FAIL sandbox: add"; exit 1; }
 echo mine > "$AGENTNET_HOME/boxes/w1/marker"
 echo secret > "$AGENTNET_HOME/boxes/w2/marker"
 x() { "$bin" exec "$@"; }

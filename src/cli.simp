@@ -14,8 +14,8 @@ fn usage() -> str {
         "\n" +
         "  up                    start the service and the boss session\n" +
         "  down                  stop the service, the boss and every worker\n" +
-        "  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>]\n" +
-        "                        add a worker, or adopt an existing sandbox\n" +
+        "  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]\n" +
+        "                        add a worker (and log it in), or adopt a sandbox\n" +
         "  rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)\n" +
         "  ls                    workers and what they are doing\n" +
         "  exec <name> [--] <command> [args...]\n" +

@@ -2,8 +2,8 @@ usage: agentNet <command> [arguments]
 
   up                    start the service and the boss session
   down                  stop the service, the boss and every worker
-  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>]
-                        add a worker, or adopt an existing sandbox
+  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
+                        add a worker (and log it in), or adopt a sandbox
   rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
   ls                    workers and what they are doing
   exec <name> [--] <command> [args...]

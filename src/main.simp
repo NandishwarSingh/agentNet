@@ -21,8 +21,8 @@ fn main() -> int {
     if (cmd == "down") { return not_built(cmd, "B7"); }
     if (cmd == "add") { return cmd_add(args); }
     if (cmd == "exec") { return cmd_exec(args); }
-    if (cmd == "rm") { return not_built(cmd, "A11"); }
-    if (cmd == "ls") { return not_built(cmd, "A11"); }
+    if (cmd == "rm") { return cmd_rm(args); }
+    if (cmd == "ls") { return cmd_ls(args); }
     if (cmd == "status") { return not_built(cmd, "D2"); }
     if (cmd == "logs") { return not_built(cmd, "B1"); }
     if (cmd == "events") { return not_built(cmd, "B6"); }

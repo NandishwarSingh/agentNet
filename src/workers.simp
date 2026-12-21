@@ -3,6 +3,8 @@
 import "../.toolchain/simple/lib/sqlite.simp";
 import "../.toolchain/simple/lib/fs.simp";
 import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/poll.simp";
+import "../.toolchain/simple/lib/strings.simp";
 import "cli.simp";
 import "db.simp";
 import "paths.simp";
@@ -109,20 +111,117 @@ fn open_state() -> (Db, str, error) {
     return db, dir, oe;
 }
 
-// agentNet add <name> [--model <m>] [--effort <e>]
+// Pids of Command Code processes running on this Mac that agentNet didn't
+// start. Command Code hides its environment, so there's no telling which
+// sandbox such a process belongs to; adopting waits until there are none.
+fn outside_command_code() -> (list int, error) {
+    let mut pids = list int;
+    let mut a = list str;
+    push(a, "-axo");
+    push(a, "pid=,comm=");
+    let (out, code, e) = proc_run("ps", a, list str);
+    if (e != ok) { return pids, e; }
+    if (code != 0) { return pids, fail("ps exited " + str(code)); }
+    let (lines, _se) = str_split(out, "\n");
+    for (i in 0..len(lines)) {
+        let line = str_trim(lines[i]);
+        let sp = str_find(line, " ");
+        if (sp > 0) {
+            let comm = str_trim(substr(line, sp + 1, len(line)));
+            let mut k = len(comm) - 1;
+            while (k >= 0 && comm[k] != '/') { k = k - 1; }
+            let base = substr(comm, k + 1, len(comm));
+            if (base == "command-code") { push(pids, int(substr(line, 0, sp))); }
+        }
+    }
+    return pids, ok;
+}
+
+// Run `cmd` in a worker's sandbox and collect its output (stdout and
+// stderr) and exit code, giving up after `limit_ms`: the whole process
+// group is killed then.
+fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> (str, int, error) {
+    let (sargs, ae) = box_args(home, port_lo, cmd);
+    if (ae != ok) { return "", -1, ae; }
+    let mut o = proc_opts();
+    o.stderr_pipe = true;
+    o.new_group = true;
+    let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), o);
+    if (se != ok) { return "", -1, se; }
+    let _a = fd_close(p.stdin);
+    let _b = fd_close(p.cdp_in);
+    let _c = fd_close(p.cdp_out);
+    let mut fds = list int;
+    push(fds, p.stdout);
+    push(fds, p.stderr);
+    let mut out = "";
+    let mut open = 2;
+    let deadline = now_ms() + limit_ms;
+    let mut timed_out = false;
+    while (open > 0) {
+        let left = deadline - now_ms();
+        if (left <= 0) { timed_out = true; break; }
+        let (rev, pe) = poll_fds(fds, left);
+        if (pe != ok) { break; }
+        for (i in 0..2) {
+            if (fds[i] >= 0 && poll_ready(rev[i])) {
+                let (chunk, re) = fd_read(fds[i], 65536);
+                if (re != ok || len(chunk) == 0) {
+                    let _x = fd_close(fds[i]);
+                    fds[i] = -1;
+                    open = open - 1;
+                } else {
+                    out = out + chunk;
+                }
+            }
+        }
+    }
+    if (timed_out) { let _k = proc_kill_group(p.pid, 9); }
+    for (i in 0..2) { if (fds[i] >= 0) { let _y = fd_close(fds[i]); } }
+    let (code, we) = proc_wait(p.pid);
+    if (timed_out) { return out, -1, fail("timed out after " + str(limit_ms / 1000) + " s: " + str_join(cmd, " ")); }
+    if (we != ok) { return out, -1, we; }
+    return out, code, ok;
+}
+
+// Is Command Code logged in inside this sandbox?
+fn login_ok(home: str, port_lo: int, name: str) -> (bool, str) {
+    let mut cmd = list str;
+    push(cmd, "command-code");
+    push(cmd, "status");
+    let (out, code, e) = box_run(home, port_lo, name, cmd, 60000);
+    if (e != ok) { return false, e.msg; }
+    if (code == 0 && str_contains(out, "Authentication verified")) { return true, ""; }
+    let mut why = str_trim(out);
+    if (len(why) > 200) { why = substr(why, 0, 200); }
+    return false, "command-code status exited " + str(code) + ": " + why;
+}
+
+fn pad(s: str, n: int) -> str {
+    let mut out = s;
+    while (len(out) < n) { out = out + " "; }
+    return out;
+}
+
+// agentNet add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
 fn cmd_add(args: list str) -> int {
     let mut name = "";
     let mut model = "";
     let mut effort = "";
+    let mut adopt = "";
+    let mut no_login = false;
     let mut i = 0;
     while (i < len(args)) {
         let a = args[i];
         if (a == "--model" || a == "--effort" || a == "--adopt") {
-            if (i + 1 >= len(args)) { return usage_error(a + " needs a value"); }
+            if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
             if (a == "--model") { model = args[i + 1]; }
             if (a == "--effort") { effort = args[i + 1]; }
-            if (a == "--adopt") { return not_built("add --adopt", "A11"); }
+            if (a == "--adopt") { adopt = args[i + 1]; }
             i = i + 2;
+        } else if (a == "--no-login") {
+            no_login = true;
+            i = i + 1;
         } else if (len(a) > 0 && a[0] == '-') {
             return usage_error("add: unknown option " + a);
         } else if (name == "") {
@@ -142,23 +241,153 @@ fn cmd_add(args: list str) -> int {
     let (_w, found, ge) = worker_get(db, name);
     if (ge != ok) { eprint("agentNet add: " + ge.msg); let _c = db_close(db); return 1; }
     if (found) { eprint("agentNet add: there is already a worker called " + name); let _c = db_close(db); return 1; }
-    let want = dir + "/boxes/" + name;
-    if (path_exists(want)) {
-        eprint("agentNet add: " + want + " already exists; remove it or use --adopt");
-        let _c = db_close(db);
-        return 1;
+
+    let mut home = "";
+    if (adopt != "") {
+        if (!is_dir(adopt)) { eprint("agentNet add: no folder at " + adopt); let _c = db_close(db); return 1; }
+        let (rp, re) = real_path(adopt);
+        if (re != ok) { eprint("agentNet add: " + re.msg); let _c = db_close(db); return 1; }
+        home = rp;
+        let (ws, le) = worker_list(db);
+        if (le != ok) { eprint("agentNet add: " + le.msg); let _c = db_close(db); return 1; }
+        for (k in 0..len(ws)) {
+            if (ws[k].sandbox == home) {
+                eprint("agentNet add: " + home + " is already worker " + ws[k].name + "'s sandbox");
+                let _c = db_close(db);
+                return 1;
+            }
+        }
+        let (outside, pe) = outside_command_code();
+        if (pe != ok) { eprint("agentNet add: " + pe.msg); let _c = db_close(db); return 1; }
+        if (len(outside) > 0) {
+            let mut ids = list str;
+            for (k in 0..len(outside)) { push(ids, str(outside[k])); }
+            eprint("agentNet add: Command Code is running outside agentNet (pid " + str_join(ids, ", ") +
+                "), and there's no telling which sandbox it uses. Stop it before adopting a sandbox, so two programs never drive one worker.");
+            let _c = db_close(db);
+            return 1;
+        }
+    } else {
+        let want = dir + "/boxes/" + name;
+        if (path_exists(want)) {
+            eprint("agentNet add: " + want + " already exists; remove it or use --adopt");
+            let _c = db_close(db);
+            return 1;
+        }
+        let ce = box_create(want);
+        if (ce != ok) { eprint("agentNet add: " + ce.msg); let _c = db_close(db); return 1; }
+        let (rp, re) = real_path(want);
+        if (re != ok) { eprint("agentNet add: " + re.msg); let _c = db_close(db); return 1; }
+        home = rp;
     }
-    let ce = box_create(want);
-    if (ce != ok) { eprint("agentNet add: " + ce.msg); let _c = db_close(db); return 1; }
-    let (home, re) = real_path(want);
-    if (re != ok) { eprint("agentNet add: " + re.msg); let _c = db_close(db); return 1; }
-    let (port_lo, pe) = free_port_block(db);
-    if (pe != ok) { eprint("agentNet add: " + pe.msg); let _c = db_close(db); return 1; }
-    let w = Worker { name: name, sandbox: home, adopted: false, model: model, effort: effort, state: "ready", port_lo: port_lo };
+    let (_pol, ple) = box_policy(home, first_test_port());
+    if (ple != ok) { eprint("agentNet add: " + ple.msg); let _c = db_close(db); return 1; }
+    let (port_lo, pe2) = free_port_block(db);
+    if (pe2 != ok) { eprint("agentNet add: " + pe2.msg); let _c = db_close(db); return 1; }
+
+    let mut state = "needs-login";
+    if (adopt != "") {
+        let (logged_in, why) = login_ok(home, port_lo, name);
+        if (!logged_in) {
+            eprint("agentNet add: Command Code isn't logged in inside " + home + " (" + why + ")");
+            let _c = db_close(db);
+            return 1;
+        }
+        state = "ready";
+    }
+    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo };
     let ie = worker_insert(db, w);
     let _c = db_close(db);
     if (ie != ok) { eprint("agentNet add: " + ie.msg); return 1; }
-    print("added " + name + ": sandbox " + home + ", test ports " + str(port_lo) + "-" + str(port_lo + port_block_size() - 1));
+    let ports = str(port_lo) + "-" + str(port_lo + port_block_size() - 1);
+    if (adopt != "") {
+        print("adopted " + home + " as " + name + " (logged in), test ports " + ports);
+        return 0;
+    }
+    print("added " + name + ": sandbox " + home + ", test ports " + ports);
+    if (no_login) {
+        print("log it in later with: agentNet exec " + name + " command-code login");
+        return 0;
+    }
+    print("logging " + name + " in to Command Code (this happens once per worker)...");
+    let mut lcmd = list str;
+    push(lcmd, "command-code");
+    push(lcmd, "login");
+    let (sargs, ae) = box_args(home, port_lo, lcmd);
+    if (ae != ok) { eprint("agentNet add: " + ae.msg); return 1; }
+    let cde = change_dir(home);
+    if (cde != ok) { eprint("agentNet add: " + cde.msg); return 1; }
+    let xe = proc_exec(sandbox_exec_path(), sargs, box_env(name, home, port_lo));
+    eprint("agentNet add: " + xe.msg);
+    return 1;
+}
+
+// agentNet ls
+fn cmd_ls(args: list str) -> int {
+    if (len(args) > 0) { return usage_error("ls takes no arguments"); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet ls: " + oe.msg); return 1; }
+    let (ws, le) = worker_list(db);
+    let _c = db_close(db);
+    if (le != ok) { eprint("agentNet ls: " + le.msg); return 1; }
+    if (len(ws) == 0) {
+        print("no workers yet: agentNet add <name>, or --adopt an existing sandbox");
+        return 0;
+    }
+    print(pad("NAME", 14) + pad("STATE", 13) + pad("PORTS", 13) + pad("MODEL", 34) + "SANDBOX");
+    for (i in 0..len(ws)) {
+        let w = ws[i];
+        let mut model = w.model;
+        if (model == "") { model = "default"; }
+        if (w.effort != "") { model = model + " (" + w.effort + ")"; }
+        let mut sb = w.sandbox;
+        if (w.adopted) { sb = sb + " (adopted)"; }
+        print(pad(w.name, 14) + pad(w.state, 13) + pad(str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1), 13) + pad(model, 34) + sb);
+    }
+    return 0;
+}
+
+// agentNet rm <name> [--purge]
+fn cmd_rm(args: list str) -> int {
+    let mut name = "";
+    let mut purge = false;
+    for (i in 0..len(args)) {
+        if (args[i] == "--purge") { purge = true; }
+        else if (len(args[i]) > 0 && args[i][0] == '-') { return usage_error("rm: unknown option " + args[i]); }
+        else if (name == "") { name = args[i]; }
+        else { return usage_error("rm: one worker at a time"); }
+    }
+    if (name == "") { return usage_error("rm: which worker? agentNet rm <name>"); }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet rm: " + oe.msg); return 1; }
+    let (w, found, ge) = worker_get(db, name);
+    if (ge != ok) { eprint("agentNet rm: " + ge.msg); let _c = db_close(db); return 1; }
+    if (!found) { eprint("agentNet rm: no worker called " + name); let _c = db_close(db); return 1; }
+    if (purge && w.adopted) {
+        eprint("agentNet rm: " + name + "'s sandbox was adopted from " + w.sandbox + "; agentNet only deletes sandboxes it made. Run rm without --purge.");
+        let _c = db_close(db);
+        return 1;
+    }
+    let (boxes, _be) = real_path(dir + "/boxes");
+    if (purge && !str_starts_with(w.sandbox, boxes + "/")) {
+        eprint("agentNet rm: " + w.sandbox + " isn't under " + boxes + "; not deleting it");
+        let _c = db_close(db);
+        return 1;
+    }
+    let (st, pe) = db_prepare(db, "DELETE FROM workers WHERE name = ?");
+    if (pe != ok) { eprint("agentNet rm: " + pe.msg); let _c = db_close(db); return 1; }
+    let _b = bind_text(st, 1, name);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    let _c = db_close(db);
+    if (se != ok) { eprint("agentNet rm: " + se.msg); return 1; }
+    if (purge) {
+        let re = remove_tree(w.sandbox);
+        if (re != ok) { eprint("agentNet rm: removed " + name + " but couldn't delete its sandbox: " + re.msg); return 1; }
+        print("removed " + name + " and deleted its sandbox");
+        return 0;
+    }
+    print("removed " + name + "; its sandbox stays at " + w.sandbox);
     return 0;
 }
 
