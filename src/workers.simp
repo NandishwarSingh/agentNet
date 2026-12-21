@@ -214,6 +214,8 @@ fn box_run_reading(home: str, port_lo: int, name: str, extra_read: list str, cmd
 // sandbox: code that ran there may have left symlinks, or still be swapping
 // folders for them, and from inside nothing outside the folder can go.
 fn box_delete(home: str, port_lo: int, name: str) -> error {
+    // no sandbox here (Linux), so no worker's code can have run in it
+    if (!path_exists(sandbox_exec_path())) { return remove_tree(home); }
     let mut cmd = list str;
     push(cmd, "/bin/rm");
     push(cmd, "-rf");
