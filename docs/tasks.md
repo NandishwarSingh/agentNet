@@ -1,0 +1,176 @@
+# How a task runs
+
+This page follows one task from `agentNet task` (or the boss's `task_create`)
+to the verdict, and covers answers, handoffs and the limits on each step. The
+code is in src/service.simp, src/workspace.simp, src/verify.simp and
+src/fleet.simp.
+
+## States
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> running: a worker claims it
+    running --> done: the worker finished
+    running --> failed
+    running --> queued: worker removed, retry, service stopped
+    done --> queued: answered with feedback
+    failed --> queued: answered
+    queued --> cancelled
+    running --> cancelled
+```
+
+Every move is a compare-and-set in SQLite, so two parts of agentNet can never
+move one task at once, and each move adds a row to the events table. `done`
+only means the worker finished: the check's verdict is stored next to it and
+reported as its own event. There is also a `needs-input` state, which
+`agentNet answer` accepts, but nothing puts a task in it yet.
+
+Cancelling a running task marks it cancelled straight away but doesn't stop
+the worker's run; whatever that run produces is ignored.
+
+## Claiming
+
+The service loops about twice a second. Each idle worker in the `ready` state
+takes the oldest queued task that is either for any worker or pinned to it
+(`--worker`), as long as fewer than `max-workers` runs are going (4 unless you
+`agentNet set max-workers N`, from 1 to 64). A task waiting out a retry delay
+isn't claimed until the delay is over. Workers that are `needs-login`,
+`paused` or being removed get nothing.
+
+## The workspace
+
+The worker gets a fresh clone of the repo at the task's base commit, inside
+its own home at `agentnet/tasks/<id>/repo`, detached at that commit and with
+the `origin` remote removed. The clone runs inside the worker's sandbox, which
+may read the source repo for that one command only; while the worker runs, it
+can't read your repo at all.
+
+Command Code is started headless in that folder:
+
+```sh
+command-code -p "<prompt>" --output-format json --max-turns 100 --skip-onboarding --yolo [--model M] [--effort E] [--resume SESSION]
+```
+
+The model and effort are the task's if it has them, otherwise the worker's,
+otherwise Command Code's default. The prompt is built in `task_prompt`
+(src/workspace.simp):
+
+```text
+You are working in a git repository at <workspace>, checked out at commit <base>.
+Do the task below by changing files in this repository only.
+Don't commit, push, or change git settings: your changes are collected as a diff when you finish.
+Your work will be checked by running this command at the repository's root: <test>
+When you're done, reply with a short summary of what you changed and anything you couldn't do.
+
+Task:
+<instructions>
+```
+
+The raw event stream of the run is appended to
+`~/.agentnet/tasks/<id>/events.ndjson`, and one row per run goes in the `runs`
+table (worker, model, outcome, turns, tool calls, tokens, time).
+
+## Collecting the changes
+
+When the run ends, agentNet runs `git add -A` and
+`git diff --cached --binary <base>` in the workspace, inside the worker's
+sandbox, and saves the result as `~/.agentnet/tasks/<id>/changes.diff`. New
+files are included; Command Code's own `.commandcode/` folder isn't. The diff
+is collected even when the run failed, so partial work isn't lost. The worker's
+final message becomes the task's result.
+
+## The check
+
+If the task has a test command and the run finished, the verifier takes over,
+in its own sandbox with its own home (`~/.agentnet/verify`), no logins and its
+own test ports (48980 to 48999):
+
+1. It clones the repo at the base commit and applies `changes.diff` with
+   `git apply --index`. A diff that doesn't apply fails the check.
+2. It runs the test command at the clone's root with `sh -c`. Exit 0 passes;
+   anything else fails, and the verdict keeps the last 20 lines of output.
+
+Setting up has 10 minutes and the test 20. The full output goes to
+`~/.agentnet/tasks/<id>/verify.log`. `agentNet verify <id>` runs the check
+again by hand.
+
+The test runs with HOME set to the verifier's folder and the same limits as a
+worker, so it can't use anything under your home: no pip, npm or cargo caches
+and no tools installed there. Tools in /opt/homebrew, /usr/local and the
+system folders work, and so does fetching dependencies from the internet.
+Apple's xcrun writes a cache to the per-user temp folder, which the sandbox
+blocks, so a test that compiles through Xcode may fail in the check.
+
+A task without a test command is reported as done but not checked.
+
+## Events
+
+`agentNet events` prints a line for each of these and nothing else:
+
+```text
+2026-12-21T21:50:25.242Z task 1 passed its check
+2026-12-21T21:51:06.898Z task 2 failed its check: grep -q good README.md exited 1
+<time> task 3 is done but wasn't checked: the task has no test command
+<time> task 4 (w1) failed: <reason>
+<time> worker w1 is down: paused until <time>: <the limit message>
+```
+
+Queued, running, done, requeued and cancelled stay quiet. With no options it
+prints only what happens from now on; `--since <event id>` starts after that
+event, and `--once` prints what's there and exits. Lines are one line each, at
+most 300 characters, with control characters replaced by spaces.
+
+## Answers
+
+`agentNet answer <id> "<text>"` (or the boss's `task_answer`) puts a done,
+failed or needs-input task back in the queue with the text attached:
+
+- If the worker that ran it is still there, the task is pinned to it, and it
+  resumes the same Command Code session (`--resume`) in the workspace it
+  left. Its prompt is "The boss read what you did on this task and replied:"
+  followed by your text.
+- Otherwise any worker takes it: a fresh clone, with the earlier changes
+  applied, the original instructions, and "The boss looked at the last attempt
+  and answered:" followed by your text.
+
+The old verdict is cleared and the check runs again on the new diff.
+
+## Handoffs
+
+When a run is taken off a worker before it finishes (the worker was removed,
+the service stopped, the connection dropped, a usage limit, a crash), agentNet
+keeps what it changed so far as `partial.diff` and writes `handoff.txt` with
+the reason and the worker's last message, fenced as that worker's words. The
+task goes back in the queue, and the next worker starts from a fresh clone
+with `partial.diff` applied and the handoff note in its prompt.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| Runs at once | `max-workers`, 4 by default |
+| Turns per run | 100 |
+| One Command Code run | 30 minutes |
+| Making the workspace | 10 minutes |
+| Setting up the check | 10 minutes |
+| The test command | 20 minutes |
+| Connection retries | 5 tries, waiting 30 s, 1, 2 and 4 min |
+| Crash retries | 3 tries, waiting 5 s and 10 s |
+| Usage limit pause | the reset time in the message, or 30 minutes |
+| Diff shown by `task_result` | 100,000 bytes (the file has all of it) |
+
+## Files
+
+```text
+~/.agentnet/            or $AGENTNET_HOME
+  agentnet.db           workers, tasks, events, runs and settings (SQLite)
+  service.log           one line for each thing the service did
+  boxes/<name>/         homes of the workers agentNet made
+  tasks/<id>/           changes.diff, verify.log, events.ndjson; partial.diff and handoff.txt after a handoff
+  verify/               the verifier's home
+  boss/mcp.json         the MCP config the boss starts with
+  runs/                 event streams from agentNet run
+```
+
+A task's workspace is in its worker's home, at `agentnet/tasks/<id>/repo`.
