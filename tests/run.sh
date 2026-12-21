@@ -4,6 +4,10 @@
 # against <name>.code.
 cd "$(dirname "$0")/.." || exit 1
 bin=build/agentNet
+# never the real state: get-default would otherwise read (and create) ~/.agentnet
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
+export AGENTNET_HOME="$tmp/state"
+trap 'rm -rf "$tmp"' EXIT
 fail=0
 total=0
 for args in tests/cli/*.args; do
