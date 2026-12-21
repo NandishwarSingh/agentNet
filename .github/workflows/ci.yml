@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the Simple toolchain
+        uses: actions/cache@v4
+        with:
+          path: .toolchain
+          key: simple-${{ runner.os }}-${{ hashFiles('toolchain/simple.ref') }}
+      - name: Build the pinned Simple compiler
+        run: sh tools/toolchain.sh
+      - name: Build and test
+        run: make test

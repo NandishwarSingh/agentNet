@@ -1,0 +1,31 @@
+// agentNet: a Claude Code boss and Command Code workers on one Mac.
+// This is the entry point; the commands come in later steps of PLAN.md.
+
+fn version() -> str {
+    return "0.0.1";
+}
+
+fn usage() -> str {
+    return "usage: agentNet <command>\n\n" +
+        "  help        this text\n" +
+        "  version     print the version";
+}
+
+fn main() -> int {
+    if (argc() < 2) {
+        print(usage());
+        return 2;
+    }
+    let cmd = arg(1);
+    if (cmd == "help" || cmd == "--help" || cmd == "-h") {
+        print(usage());
+        return 0;
+    }
+    if (cmd == "version" || cmd == "--version") {
+        print("agentNet " + version());
+        return 0;
+    }
+    print("agentNet: unknown command: " + cmd);
+    print(usage());
+    return 2;
+}

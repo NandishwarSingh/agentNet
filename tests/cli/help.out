@@ -1,0 +1,4 @@
+usage: agentNet <command>
+
+  help        this text
+  version     print the version
