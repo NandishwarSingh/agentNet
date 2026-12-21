@@ -118,11 +118,31 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
     return r;
 }
 
-// Run one prompt on a worker. Never panics on bad output: anything it
-// can't parse is skipped, and the exit code and stderr say what happened.
-fn run_command_code(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> RunResult {
-    let mut r = run_result_empty();
-    r.cc_version = command_code_version();
+// A run in progress: its process, its two pipes (-1 once closed), what's
+// been read so far, and when it has to be done by.
+struct RunHandle {
+    pid: int,
+    out_fd: int,
+    err_fd: int,
+    pending: str,
+    err_text: str,
+    deadline: int,
+    log_path: str,
+    result: RunResult,
+    started: bool,
+}
+
+fn run_handle_none() -> RunHandle {
+    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", result: run_result_empty(), started: false };
+}
+
+// Start one prompt on a worker without waiting for it. Feed the handle
+// with run_step whenever poll says one of its fds is ready, and call
+// run_finish once run_open is false or run_late is true.
+fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (RunHandle, error) {
+    let mut h = run_handle_none();
+    h.result.cc_version = command_code_version();
+    h.log_path = o.log_path;
     let mut cmd = list str;
     push(cmd, "command-code");
     push(cmd, "-p");
@@ -147,73 +167,112 @@ fn run_command_code(name: str, home: str, port_lo: int, prompt: str, o: RunOpts)
     }
     for (i in 0..len(cmd)) { push(full, cmd[i]); }
     let (sargs, ae) = box_args(home, port_lo, full);
-    if (ae != ok) { r.stderr = ae.msg; return r; }
+    if (ae != ok) { return h, ae; }
     let mut po = proc_opts();
     po.stderr_pipe = true;
     po.new_group = true;
     // start from the worker's home: the sandbox can't read where we are
     let cde = change_dir(home);
-    if (cde != ok) { r.stderr = cde.msg; return r; }
+    if (cde != ok) { return h, cde; }
     let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), po);
-    if (se != ok) { r.stderr = se.msg; return r; }
+    if (se != ok) { return h, se; }
     let _a = fd_close(p.stdin);
     let _b = fd_close(p.cdp_in);
     let _c = fd_close(p.cdp_out);
-    let mut fds = list int;
-    push(fds, p.stdout);
-    push(fds, p.stderr);
-    let mut pending = "";
-    let mut err_text = "";
-    let mut open = 2;
-    let deadline = now_ms() + o.timeout_ms;
-    let mut timed_out = false;
-    while (open > 0) {
-        let left = deadline - now_ms();
-        if (left <= 0) { timed_out = true; break; }
+    h.pid = p.pid;
+    h.out_fd = p.stdout;
+    h.err_fd = p.stderr;
+    h.deadline = now_ms() + o.timeout_ms;
+    h.started = true;
+    return h, ok;
+}
+
+fn run_open(h: RunHandle) -> bool {
+    return h.out_fd >= 0 || h.err_fd >= 0;
+}
+
+fn run_late(h: RunHandle) -> bool {
+    return h.started && now_ms() >= h.deadline;
+}
+
+// Read whatever is ready. rev_out and rev_err are poll's revents for the
+// handle's two fds (0 when not polled or nothing to report).
+fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
+    let mut h = h_in;
+    if (h.out_fd >= 0 && poll_ready(rev_out)) {
+        let (chunk, re) = fd_read(h.out_fd, 65536);
+        if (re != ok || len(chunk) == 0) {
+            let _x = fd_close(h.out_fd);
+            h.out_fd = -1;
+        } else {
+            if (h.log_path != "") { let _l = append_file(h.log_path, chunk); }
+            h.pending = h.pending + chunk;
+            while (true) {
+                let nl = str_find(h.pending, "\n");
+                if (nl < 0) { break; }
+                h.result = run_take_line(h.result, substr(h.pending, 0, nl));
+                h.pending = substr(h.pending, nl + 1, len(h.pending));
+            }
+        }
+    }
+    if (h.err_fd >= 0 && poll_ready(rev_err)) {
+        let (chunk, re) = fd_read(h.err_fd, 65536);
+        if (re != ok || len(chunk) == 0) {
+            let _y = fd_close(h.err_fd);
+            h.err_fd = -1;
+        } else if (len(h.err_text) < 65536) {
+            h.err_text = h.err_text + chunk;
+        }
+    }
+    return h;
+}
+
+// Stop a run early: its whole process group gets `signal`.
+fn run_stop(h: RunHandle, signal: int) -> error {
+    if (!h.started || h.pid <= 0) { return ok; }
+    return proc_kill_group(h.pid, signal);
+}
+
+// Wait for the process and work out the outcome. A run that is late is
+// killed first. Closes anything still open.
+fn run_finish(h_in: RunHandle) -> RunResult {
+    let mut h = h_in;
+    let timed_out = run_late(h) && run_open(h);
+    if (timed_out) { let _k = run_stop(h, 9); }
+    if (len(h.pending) > 0) { h.result = run_take_line(h.result, h.pending); }
+    if (h.out_fd >= 0) { let _a = fd_close(h.out_fd); }
+    if (h.err_fd >= 0) { let _b = fd_close(h.err_fd); }
+    let mut r = h.result;
+    if (!h.started) { return r; }
+    let (code, _we) = proc_wait(h.pid);
+    r.exit_code = code;
+    r.stderr = str_trim(h.err_text);
+    if (timed_out) { r.outcome = "timed-out"; }
+    else if (code == 8) { r.outcome = "max-turns"; }
+    else if (code != 0) { r.outcome = "failed"; }
+    return r;
+}
+
+// Run one prompt on a worker and wait for it. Never panics on bad output:
+// anything it can't parse is skipped, and the exit code and stderr say what
+// happened.
+fn run_command_code(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> RunResult {
+    let (h0, se) = run_start(name, home, port_lo, prompt, o);
+    if (se != ok) {
+        let mut r = h0.result;
+        r.stderr = se.msg;
+        return r;
+    }
+    let mut h = h0;
+    while (run_open(h) && !run_late(h)) {
+        let mut fds = list int;
+        push(fds, h.out_fd);
+        push(fds, h.err_fd);
+        let left = h.deadline - now_ms();
+        if (left <= 0) { break; }
         let (rev, pe) = poll_fds(fds, left);
         if (pe != ok) { break; }
-        // stdout: events, one per line
-        if (fds[0] >= 0 && poll_ready(rev[0])) {
-            let (chunk, re) = fd_read(fds[0], 65536);
-            if (re != ok || len(chunk) == 0) {
-                let _x = fd_close(fds[0]);
-                fds[0] = -1;
-                open = open - 1;
-            } else {
-                if (o.log_path != "") { let _l = append_file(o.log_path, chunk); }
-                pending = pending + chunk;
-                while (true) {
-                    let nl = str_find(pending, "\n");
-                    if (nl < 0) { break; }
-                    r = run_take_line(r, substr(pending, 0, nl));
-                    pending = substr(pending, nl + 1, len(pending));
-                }
-            }
-        }
-        // stderr: kept, up to 64 KB
-        if (fds[1] >= 0 && poll_ready(rev[1])) {
-            let (chunk, re) = fd_read(fds[1], 65536);
-            if (re != ok || len(chunk) == 0) {
-                let _y = fd_close(fds[1]);
-                fds[1] = -1;
-                open = open - 1;
-            } else if (len(err_text) < 65536) {
-                err_text = err_text + chunk;
-            }
-        }
+        h = run_step(h, rev[0], rev[1]);
     }
-    if (len(pending) > 0) { r = run_take_line(r, pending); }
-    if (timed_out) { let _k = proc_kill_group(p.pid, 9); }
-    for (i in 0..2) { if (fds[i] >= 0) { let _z = fd_close(fds[i]); } }
-    let (code, _we) = proc_wait(p.pid);
-    r.exit_code = code;
-    r.stderr = str_trim(err_text);
-    if (timed_out) {
-        r.outcome = "timed-out";
-    } else if (code == 8) {
-        r.outcome = "max-turns";
-    } else if (code != 0) {
-        r.outcome = "failed";
-    }
-    return r;
+    return run_finish(h);
 }

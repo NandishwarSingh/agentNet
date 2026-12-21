@@ -7,6 +7,7 @@ f="$HOME/fixtures"
 prompt="$2"
 case "$prompt" in
     simple*) cat "$f/simple.ndjson" ;;
+    slow*) echo "start $(date +%s)" >> "$HOME/runs.log"; sleep 1; cat "$f/simple.ndjson"; echo "end $(date +%s)" >> "$HOME/runs.log" ;;
     tools*) cat "$f/tools.ndjson" ;;
     cap*) cat "$f/cap.ndjson"
           echo "Warning: Reached maximum conversation turns (1). The response may be incomplete. Retry with --max-turns 2 to extend the budget." >&2

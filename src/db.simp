@@ -67,6 +67,10 @@ fn migrations() -> list Migration {
             "UPDATE workers SET updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE updated_at < 1000000000000;" +
             "UPDATE schema_migrations SET applied_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE applied_at < 1000000000000;",
     });
+    push(out, Migration {
+        name: "20261222010000_service",
+        sql: "CREATE TABLE service (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL, started_at INTEGER NOT NULL);",
+    });
     return out;
 }
 

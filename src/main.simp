@@ -3,6 +3,7 @@
 import "cli.simp";
 import "workers.simp";
 import "task_cmds.simp";
+import "service.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -18,8 +19,9 @@ fn main() -> int {
         print("agentNet " + version());
         return 0;
     }
-    if (cmd == "up") { return not_built(cmd, "B7"); }
-    if (cmd == "down") { return not_built(cmd, "B7"); }
+    if (cmd == "up") { return cmd_up(args); }
+    if (cmd == "down") { return cmd_down(args); }
+    if (cmd == "serve") { return cmd_serve(args); }
     if (cmd == "add") { return cmd_add(args); }
     if (cmd == "exec") { return cmd_exec(args); }
     if (cmd == "run") { return cmd_run(args); }

@@ -1,0 +1,330 @@
+// The background service: it hands queued tasks to idle workers, one task
+// per worker at a time, watches every run with poll, and records how each
+// one ends. agentNet up starts it, agentNet down stops it.
+//
+// At most one service runs per state folder: the service table holds its
+// pid, claimed in a transaction, and a stale pid (no such process, or not
+// agentNet) is taken over. SIGTERM, SIGINT and SIGHUP are held and taken in
+// the loop, so a stop request ends the loop cleanly: running workers get
+// SIGTERM (SIGKILL after 5 s) and their tasks go back to the queue.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/poll.simp";
+import "../.toolchain/simple/lib/signal.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "cli.simp";
+import "db.simp";
+import "paths.simp";
+import "tasks.simp";
+import "workers.simp";
+import "runner.simp";
+
+extern fn getpid() -> i32;
+
+fn my_pid() -> int {
+    let mut p = i32(0);
+    unsafe { p = getpid(); }
+    return int(p);
+}
+
+// Is `pid` a live agentNet process?
+fn is_agentnet(pid: int) -> bool {
+    if (pid <= 0) { return false; }
+    if (proc_kill(pid, 0) != ok) { return false; }
+    let mut a = list str;
+    push(a, "-o");
+    push(a, "comm=");
+    push(a, "-p");
+    push(a, str(pid));
+    let (out, code, e) = proc_run("ps", a, list str);
+    if (e != ok || code != 0) { return false; }
+    let comm = str_trim(out);
+    return str_ends_with(comm, "agentNet") || str_ends_with(comm, "agentnet");
+}
+
+// The pid of the running service, or 0.
+fn service_pid(db: Db) -> int {
+    let (st, pe) = db_prepare(db, "SELECT pid FROM service WHERE id = 1");
+    if (pe != ok) { return 0; }
+    let (rc, se) = step(st);
+    let mut pid = 0;
+    if (se == ok && rc == sqlite_step_row()) { pid = column_int(st, 0); }
+    let _f = finalize(st);
+    if (pid > 0 && !is_agentnet(pid)) { return 0; }
+    return pid;
+}
+
+// Claim the service slot for this process. Fails if a live service has it.
+fn service_claim(db: Db) -> error {
+    let be = db_exec(db, "BEGIN IMMEDIATE");
+    if (be != ok) { return be; }
+    let other = service_pid(db);
+    if (other > 0 && other != my_pid()) {
+        let _r = db_exec(db, "ROLLBACK");
+        return fail("agentNet is already running (pid " + str(other) + ")");
+    }
+    let (st, pe) = db_prepare(db, "INSERT OR REPLACE INTO service (id, pid, started_at) VALUES (1, ?, ?)");
+    if (pe != ok) { let _r = db_exec(db, "ROLLBACK"); return pe; }
+    let _1 = bind_int(st, 1, my_pid());
+    let _2 = bind_int(st, 2, unix_ms());
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { let _r = db_exec(db, "ROLLBACK"); return se; }
+    return db_exec(db, "COMMIT");
+}
+
+fn service_release(db: Db) {
+    let (st, pe) = db_prepare(db, "DELETE FROM service WHERE id = 1 AND pid = ?");
+    if (pe != ok) { return; }
+    let _b = bind_int(st, 1, my_pid());
+    let (_rc, _se) = step(st);
+    let _f = finalize(st);
+}
+
+fn slog(dir: str, msg: str) {
+    let _e = append_file(dir + "/service.log", utc_iso(unix_ms()) + " " + msg + "\n");
+}
+
+struct Active {
+    worker: str,
+    task_id: int,
+    h: RunHandle,
+}
+
+// What a finished run means for its task.
+fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
+    let mut cols = list str;
+    push(cols, "session");
+    push(cols, r.session);
+    let mut to = "done";
+    let mut text = r.final_text;
+    if (r.outcome != "done") {
+        to = "failed";
+        text = r.outcome + " (exit " + str(r.exit_code) + ")";
+        if (r.stderr != "") { text = text + ": " + r.stderr; }
+        if (r.final_text != "") { text = text + "\nlast text: " + r.final_text; }
+    }
+    push(cols, "result");
+    push(cols, text);
+    let detail = r.outcome + ", " + str(r.turns) + " turns, " + str(r.tool_calls) + " tool calls, " +
+        str(r.tokens_in) + " tokens in, " + str(r.tokens_out) + " out, command-code " + r.cc_version;
+    let me = task_move_set(db, a.task_id, "running", to, cols, detail);
+    if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't record the end: " + me.msg); return; }
+    slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + to + " (" + detail + ")");
+}
+
+// Give each idle, logged-in worker its next task.
+fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
+    let mut active = active_in;
+    let (ws, le) = worker_list(db);
+    if (le != ok) { slog(dir, "can't list workers: " + le.msg); return active; }
+    for (i in 0..len(ws)) {
+        let w = ws[i];
+        if (w.state != "ready") { continue; }
+        let mut busy = false;
+        for (k in 0..len(active)) { if (active[k].worker == w.name) { busy = true; } }
+        if (busy) { continue; }
+        let (t, got, ce) = task_claim(db, w.name);
+        if (ce != ok) { slog(dir, "claim for " + w.name + ": " + ce.msg); continue; }
+        if (!got) { continue; }
+        let tdir = dir + "/tasks/" + str(t.id);
+        let _m = mkdir_p(tdir);
+        let mut o = run_opts();
+        o.model = w.model;
+        o.effort = w.effort;
+        o.log_path = tdir + "/events.ndjson";
+        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, t.instructions, o);
+        if (se != ok) {
+            let mut cols = list str;
+            push(cols, "result");
+            push(cols, "couldn't start: " + se.msg);
+            let _f = task_move_set(db, t.id, "running", "failed", cols, se.msg);
+            slog(dir, "task " + str(t.id) + " on " + w.name + ": couldn't start: " + se.msg);
+            continue;
+        }
+        push(active, Active { worker: w.name, task_id: t.id, h: h });
+        slog(dir, "task " + str(t.id) + " started on " + w.name);
+    }
+    return active;
+}
+
+// Stop every run, give their tasks back to the queue.
+fn stop_all(db: Db, dir: str, active: list Active) {
+    for (k in 0..len(active)) { let _s = run_stop(active[k].h, 15); }
+    let deadline = now_ms() + 5000;
+    let mut left = active;
+    while (now_ms() < deadline) {
+        let mut any = false;
+        for (k in 0..len(left)) {
+            if (run_open(left[k].h)) {
+                any = true;
+                let mut fds = list int;
+                push(fds, left[k].h.out_fd);
+                push(fds, left[k].h.err_fd);
+                let (rev, _pe) = poll_fds(fds, 100);
+                left[k].h = run_step(left[k].h, rev[0], rev[1]);
+            }
+        }
+        if (!any) { break; }
+    }
+    for (k in 0..len(left)) {
+        if (run_open(left[k].h)) { let _k = run_stop(left[k].h, 9); }
+        let _r = run_finish(left[k].h);
+        let me = task_move(db, left[k].task_id, "running", "queued", "the service stopped");
+        if (me == ok) { slog(dir, "task " + str(left[k].task_id) + " back in the queue (service stopping)"); }
+    }
+}
+
+// agentNet serve: the service itself, in the foreground. agentNet up runs
+// it in the background.
+fn cmd_serve(args: list str) -> int {
+    if (len(args) != 0) { return usage_error("serve takes no arguments"); }
+    let mut held = list int;
+    push(held, signal_term());
+    push(held, signal_int());
+    push(held, signal_hup());
+    let he = signal_hold(held);
+    if (he != ok) { eprint("agentNet serve: " + he.msg); return 1; }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet serve: " + oe.msg); return 1; }
+    let ce = service_claim(db);
+    if (ce != ok) { eprint("agentNet serve: " + ce.msg); let _c = db_close(db); return 1; }
+    let (n, re) = task_recover(db);
+    slog(dir, "service started, pid " + str(my_pid()) + "; requeued " + str(n) + " task(s) left running");
+    if (re != ok) { slog(dir, "requeue: " + re.msg); }
+    let mut active = list Active;
+    let mut stop = 0;
+    while (stop == 0) {
+        active = assign(db, dir, active);
+        if (len(active) == 0) {
+            sleep_ms(500);
+        } else {
+            let mut fds = list int;
+            for (k in 0..len(active)) {
+                push(fds, active[k].h.out_fd);
+                push(fds, active[k].h.err_fd);
+            }
+            let (rev, pe) = poll_fds(fds, 500);
+            if (pe != ok) { slog(dir, "poll: " + pe.msg); sleep_ms(500); }
+            let mut still = list Active;
+            for (k in 0..len(active)) {
+                let mut a = active[k];
+                if (pe == ok) { a.h = run_step(a.h, rev[2 * k], rev[2 * k + 1]); }
+                if (!run_open(a.h) || run_late(a.h)) {
+                    let r = run_finish(a.h);
+                    finish_task(db, dir, a, r);
+                } else {
+                    push(still, a);
+                }
+            }
+            active = still;
+        }
+        let (sig, se) = signal_take(held);
+        if (se == ok) { stop = sig; }
+    }
+    slog(dir, "stopping on signal " + str(stop) + " with " + str(len(active)) + " task(s) running");
+    stop_all(db, dir, active);
+    service_release(db);
+    let _c = db_close(db);
+    slog(dir, "service stopped");
+    return 0;
+}
+
+// The path this program was started from, for starting it again.
+fn self_path() -> str {
+    let a0 = arg(0);
+    if (str_contains(a0, "/")) {
+        let (rp, re) = real_path(a0);
+        if (re == ok) { return rp; }
+        return a0;
+    }
+    let (path, _hp) = env("PATH");
+    let (dirs, _se) = str_split(path, ":");
+    for (i in 0..len(dirs)) {
+        let c = dirs[i] + "/" + a0;
+        if (len(dirs[i]) > 0 && path_exists(c)) {
+            let (rp, re) = real_path(c);
+            if (re == ok) { return rp; }
+            return c;
+        }
+    }
+    return a0;
+}
+
+fn pass_env() -> list str {
+    let mut e = list str;
+    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR"];
+    for (i in 0..len(names)) {
+        let (v, has) = env(names[i]);
+        if (has) { push(e, names[i] + "=" + v); }
+    }
+    return e;
+}
+
+// agentNet up: start the service in the background, once.
+fn cmd_up(args: list str) -> int {
+    if (len(args) != 0) { return usage_error("up takes no arguments"); }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet up: " + oe.msg); return 1; }
+    let running = service_pid(db);
+    if (running > 0) {
+        let _c = db_close(db);
+        print("agentNet is already running (pid " + str(running) + ")");
+        return 0;
+    }
+    let mut a = list str;
+    push(a, "serve");
+    let mut o = proc_opts();
+    o.new_group = true;
+    let (p, se) = proc_spawn_with(self_path(), a, pass_env(), o);
+    if (se != ok) { let _c = db_close(db); eprint("agentNet up: " + se.msg); return 1; }
+    let _x1 = fd_close(p.stdin);
+    let _x2 = fd_close(p.stdout);
+    let _x3 = fd_close(p.cdp_in);
+    let _x4 = fd_close(p.cdp_out);
+    let deadline = now_ms() + 5000;
+    while (now_ms() < deadline) {
+        if (service_pid(db) == p.pid) {
+            let _c = db_close(db);
+            print("agentNet is running (pid " + str(p.pid) + "), log: " + dir + "/service.log");
+            return 0;
+        }
+        let (done, code, _we) = proc_try_wait(p.pid);
+        if (done) {
+            let _c = db_close(db);
+            eprint("agentNet up: the service exited at once (code " + str(code) + "); see " + dir + "/service.log");
+            return 1;
+        }
+        sleep_ms(50);
+    }
+    let _c = db_close(db);
+    eprint("agentNet up: the service didn't start within 5 s; see " + dir + "/service.log");
+    return 1;
+}
+
+// agentNet down: stop the service, which stops its workers.
+fn cmd_down(args: list str) -> int {
+    if (len(args) != 0) { return usage_error("down takes no arguments"); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet down: " + oe.msg); return 1; }
+    let pid = service_pid(db);
+    if (pid == 0) { let _c = db_close(db); print("agentNet isn't running"); return 0; }
+    let ke = proc_kill(pid, 15);
+    if (ke != ok) { let _c = db_close(db); eprint("agentNet down: " + ke.msg); return 1; }
+    let deadline = now_ms() + 20000;
+    while (now_ms() < deadline) {
+        if (!is_agentnet(pid)) {
+            let _c = db_close(db);
+            print("stopped agentNet (pid " + str(pid) + ")");
+            return 0;
+        }
+        sleep_ms(100);
+    }
+    let _c = db_close(db);
+    eprint("agentNet down: pid " + str(pid) + " is still running after 20 s");
+    return 1;
+}
