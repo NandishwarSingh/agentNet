@@ -56,6 +56,7 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: The old setup's three Command Code workers were stopped and their sandboxes adopted into agentNet during A11, ahead of D4, which the owner had approved; `agent-net start <name>` still brings any of them back.
 - 2026-12-21: macOS CI runs on the owner's Mac for every change (tools/ci-local.sh --report, a "macos (local)" commit status), and GitHub's macOS job only by hand as the final check: hosted macOS runners kept failing to start. Phase gates that say "CI green on macOS" count the local run.
 - 2026-12-22: Phase A took about 6 hours of work against the 21.5 h estimate, most of it in the ten Simple additions; nothing in it needed to move to another language.
+- 2026-12-22: Found in the phase B gate run: Apple's xcrun writes a cache to the per-user system temp folder, which worker and verifier sandboxes block. Harmless for that test, but it can break a test that compiles through Xcode. Opening the folder would give sandboxes a shared place to write, so it goes to C6 instead.
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 
 ## Phases
@@ -72,7 +73,7 @@ Those numbers are the baseline phase D is measured against.
 | Phase | State |
 |---|---|
 | A | Done 2026-12-22: gate holds (add, ls and rm end to end; a real prompt on cc-c came back parsed with token counts; CI green on 2df5e90, Linux on GitHub and macOS on the owner's Mac) |
-| B | In progress: B1 to B6 done; B7 (one command starts the boss too) next |
+| B | Done 2026-12-22: gate holds (a real task queued over MCP, done by cc-agent, checked by agentNet's own test run, one event line, no boss turns in between) |
 | C | Not started |
 | D | Not started |
 
@@ -121,7 +122,7 @@ Exit: the gate above, run on this Mac and recorded in A12's status.
 | B4 | agentNet checks the work itself | The diff is applied to a clean checkout and the task's test command runs in a separate sandbox with no logins; a deliberately broken diff ends as failed with the failing test's name, and a good one as passed | 3 h | done 2026-12-22: dde6ced, src/verify.simp and src/jobs.simp; tests/scenarios/verify.sh passes 10 checks three runs in a row: a good change passes, a bad one fails naming FAIL readme_has_good, no test command is skipped, the test can't read a worker's login or write the source repo, a broken diff fails to apply, and a check cut off by down leaves nothing running and passes after up | core, security | |
 | B5 | MCP tools for the boss | Claude Code can list, add and remove workers and create, inspect, cancel and answer tasks through agentNet's MCP server; tested with a scripted client and by Claude Code itself | 2 h | done 2026-12-22: 10b5cdf, agentNet mcp with nine tools (worker_list, worker_add, worker_remove, task_create, task_list, task_status, task_result, task_cancel, task_answer); tests/scenarios/mcp.sh drives each from a scripted client (26 checks, Linux too), worker text comes back fenced and labelled as data, and a real Claude Code session pointed at agentNet mcp added a worker, queued a task with a test command and listed it | mcp | |
 | B6 | One event per thing that needs the boss | `agentNet events` prints a line only for passed, failed, needs-input and worker-down; idle time prints nothing; the boss watches it with one Monitor instead of timed check-ins | 1 h | done 2026-12-22: e079ca7, agentNet events prints one line per passed, failed or skipped check, failed task, task needing input and worker down, nothing for queued, running, done, requeued or cancelled, and nothing while idle; tests/scenarios/events.sh (11 checks, Linux too) | core | |
-| B7 | One command starts everything | `agentNet up` starts the service and the boss's Claude Code session (outside any sandbox) with the MCP server and the boss's instructions already set; `agentNet down` ends both | 1 h | todo | cli | |
+| B7 | One command starts everything | `agentNet up` starts the service and the boss's Claude Code session (outside any sandbox) with the MCP server and the boss's instructions already set; `agentNet down` ends both | 1 h | done 2026-12-22: 74208d6, agentNet up starts the service and execs Claude Code as the boss with agentNet's MCP config, the boss's instructions and the whole environment; up --no-boss starts only the service; down ends both; tests/scenarios/boss.sh (12 checks, fake claude). Phase B gate run live on 2026-12-21 19:26 UTC: a Claude Code session queued task 1 over MCP and exited; cc-agent did it on DeepSeek V4.1 Flash in 13 s (4 turns, 64k tokens in), agentNet's own make test passed, and agentNet events printed the single line 'task 1 passed its check' 14 s after the task was queued, with no boss turns in between | cli | |
 
 Exit: the gate above, with the task id, the event line and the boss's turn count in B7's status.
 
