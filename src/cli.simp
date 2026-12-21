@@ -28,7 +28,7 @@ fn usage() -> str {
         "  cancel <task>         cancel a task\n" +
         "  answer <task> \"<text>\"  answer a task, or send it back with feedback\n" +
         "  verify <task>         check a done task's work again\n" +
-        "  status                workers, tasks and the queue\n" +
+        "  status [--watch]      workers, tasks and the queue; --watch redraws it every second\n" +
         "  logs <task>           a task's output so far\n" +
         "  stats [--hours N]     tokens, turns, time and retries per task and worker\n" +
         "                        in the last N hours (default 24)\n" +

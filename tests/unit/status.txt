@@ -1,0 +1,53 @@
+durations: 0s, 0s, 45s, 1m 00s, 2m 05s, 1h 00m, 3h 07m, 2d 4h, 0s
+same day: 00:40:05 UTC
+next day: 2026-12-23 00:40 UTC
+ahead: until 00:41:30 UTC (in 1m 30s)
+passed: until 00:38:30 UTC (1m 30s ago)
+plain: [add a README]
+lines and tabs: [fix the bug]
+escape codes: [x [2J [31mred y] control left: false
+C1 control: [a 31mb] 6
+cut: [abcdefg...]
+cut before a two-byte character: [abcdef...] 9
+long text: [word word word wo...] 20
+long text that's mostly spaces: [a...]
+verdicts: passed, failed, skipped, checking, pending, -, -, ?
+models: default, m1, default (high), m1 (low)
+plural: 1 task, 3 tasks
+table:
+ID  NAME         NOTE
+1   a-long-name  x
+22  b
+
+empty, error false:
+agentNet status at 2026-12-22 00:40:00 UTC
+
+service: not running
+boss: not running
+
+workers: none yet (agentNet add <name>)
+
+queue: empty
+
+finished: none yet
+
+busy, error false:
+agentNet status at 2026-12-22 00:40:00 UTC
+
+service: running (pid 4242)
+boss: not running
+
+workers: 2 (1 busy, at most 4 at a time)
+NAME  STATE                                   TASK          MODEL
+w1    ready                                   1 for 1m 05s  m-fast
+w2    paused until 00:50:00 UTC (in 10m 00s)  -             default
+
+queue: 1 task
+ID  WORKER  WAITING                      INSTRUCTIONS
+2   w2      until 00:40:30 UTC (in 30s)  task number 2
+waiting for an answer: task 4
+
+last finished:
+ID  STATE  CHECK   WORKER  ENDED        INSTRUCTIONS
+3   done   passed  w1      10m 00s ago  task number 3
+

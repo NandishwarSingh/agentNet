@@ -16,7 +16,7 @@ usage: agentNet <command> [arguments]
   cancel <task>         cancel a task
   answer <task> "<text>"  answer a task, or send it back with feedback
   verify <task>         check a done task's work again
-  status                workers, tasks and the queue
+  status [--watch]      workers, tasks and the queue; --watch redraws it every second
   logs <task>           a task's output so far
   stats [--hours N]     tokens, turns, time and retries per task and worker
                         in the last N hours (default 24)

@@ -7,7 +7,8 @@ sandbox, and you can add or remove workers while it runs.
 ```
 agentNet up            start the service and the boss session
 agentNet add w1        new worker (asks you to log in to Command Code once)
-agentNet ls            workers, what they're doing, the queue
+agentNet ls            workers, their models and sandboxes
+agentNet status        workers, what they're doing, the queue (--watch keeps it live)
 agentNet rm w1         stop and remove a worker
 agentNet down          stop everything
 ```

@@ -10,6 +10,7 @@ import "events.simp";
 import "boss.simp";
 import "fleet.simp";
 import "stats.simp";
+import "status.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -39,7 +40,7 @@ fn main() -> int {
     if (cmd == "answer") { return cmd_answer(args); }
     if (cmd == "rm") { return cmd_rm(args); }
     if (cmd == "ls") { return cmd_ls(args); }
-    if (cmd == "status") { return not_built(cmd, "D2"); }
+    if (cmd == "status") { return cmd_status(args); }
     if (cmd == "logs") { return not_built(cmd, "B1"); }
     if (cmd == "events") { return cmd_events(args); }
     if (cmd == "stats") { return cmd_stats(args); }

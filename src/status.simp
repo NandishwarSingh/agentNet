@@ -1,0 +1,364 @@
+// agentNet status: one screen with the service, the boss, each worker and
+// the task it's running, the queue and the last finished tasks. With
+// --watch it redraws every second until it's stopped (Ctrl-C), reading
+// the database afresh each time, so a change shows within about a second.
+//
+// Times are UTC, like the event lines. Text that came from outside
+// (instructions, models, verdicts) is cut to one line with control
+// characters dropped, so it can't move the cursor or recolour the screen.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "cli.simp";
+import "tasks.simp";
+import "workers.simp";
+import "settings.simp";
+import "service.simp";
+import "boss.simp";
+
+// How long `ms` is: 45s, 2m 05s, 3h 07m, 2d 4h.
+fn dur_text(ms: int) -> str {
+    let mut s = ms / 1000;
+    if (s < 0) { s = 0; }
+    if (s < 60) { return str(s) + "s"; }
+    if (s < 3600) { return str(s / 60) + "m " + time_pad(s % 60, 2) + "s"; }
+    if (s < 86400) { return str(s / 3600) + "h " + time_pad((s / 60) % 60, 2) + "m"; }
+    return str(s / 86400) + "d " + str((s / 3600) % 24) + "h";
+}
+
+// A time in UTC: the time of day if it's on the same day as `now`, the
+// date too if not.
+fn clock_text(at: int, now: int) -> str {
+    let a = utc_iso(at);
+    if (substr(a, 0, 10) == substr(utc_iso(now), 0, 10)) { return substr(a, 11, 19) + " UTC"; }
+    return substr(a, 0, 10) + " " + substr(a, 11, 16) + " UTC";
+}
+
+fn until_text(at: int, now: int) -> str {
+    if (at > now) { return "until " + clock_text(at, now) + " (in " + dur_text(at - now) + ")"; }
+    return "until " + clock_text(at, now) + " (" + dur_text(now - at) + " ago)";
+}
+
+// One line of at most `max` bytes: control characters (C1 ones too) and
+// runs of spaces become one space, and a UTF-8 character is never cut in
+// half. Only the start of a long text is looked at.
+fn excerpt(s: str, max: int) -> str {
+    let mut n = len(s);
+    let long = n > max * 4;
+    if (long) {
+        n = max * 4;
+        while (n > 0 && (s[n] & 192) == 128) { n = n - 1; }
+    }
+    let mut parts = list str;
+    let mut start = 0;
+    let mut space = true;  // no space at the start
+    let mut i = 0;
+    while (i < n) {
+        let c = s[i];
+        let mut skip = 0;
+        if (c <= 32 || c == 127) { skip = 1; }
+        if (c == 194 && i + 1 < n && s[i + 1] >= 128 && s[i + 1] < 160) { skip = 2; }
+        if (skip > 0) {
+            if (i > start) { push(parts, substr(s, start, i)); space = false; }
+            if (!space) { push(parts, " "); space = true; }
+            start = i + skip;
+            i = i + skip;
+        } else {
+            i = i + 1;
+        }
+    }
+    if (n > start) { push(parts, substr(s, start, n)); }
+    let t = str_trim_right(str_join(parts, ""));
+    if (len(t) <= max && !long) { return t; }
+    let mut cut = max - 3;
+    if (cut >= len(t)) { return t + "..."; }
+    while (cut > 0 && (t[cut] & 192) == 128) { cut = cut - 1; }
+    return substr(t, 0, cut) + "...";
+}
+
+// The check's verdict in one word (passed, failed, skipped). A done task
+// with no verdict yet is being checked while the service runs, and waits
+// for the next start otherwise.
+fn verdict_word(state: str, verify: str, service_up: bool) -> str {
+    if (verify != "") {
+        let mut end = 0;
+        while (end < len(verify) && end < 12 && verify[end] != ':' && verify[end] > 32) { end = end + 1; }
+        if (end == 0) { return "?"; }
+        return excerpt(substr(verify, 0, end), 12);
+    }
+    if (state != "done") { return "-"; }
+    if (service_up) { return "checking"; }
+    return "pending";
+}
+
+fn model_text(model: str, effort: str) -> str {
+    let mut m = model;
+    if (m == "") { m = "default"; }
+    if (effort != "") { m = m + " (" + effort + ")"; }
+    return excerpt(m, 40);
+}
+
+// `cells` as rows of `ncols`, header first, in columns two spaces apart.
+fn table_text(cells: list str, ncols: int) -> str {
+    let mut widths = list int;
+    for (c in 0..ncols) { push(widths, 0); }
+    for (i in 0..len(cells)) {
+        let c = i % ncols;
+        if (len(cells[i]) > widths[c]) { widths[c] = len(cells[i]); }
+    }
+    let mut out = "";
+    let mut line = "";
+    for (i in 0..len(cells)) {
+        let c = i % ncols;
+        if (c == ncols - 1) {
+            out = out + str_trim_right(line + cells[i]) + "\n";
+            line = "";
+        } else {
+            line = line + pad(cells[i], widths[c] + 2);
+        }
+    }
+    return out;
+}
+
+fn plural(n: int, one: str, many: str) -> str {
+    if (n == 1) { return "1 " + one; }
+    return str(n) + " " + many;
+}
+
+struct WorkerLine {
+    name: str,
+    state: str,
+    paused_until: int,
+    model: str,
+    effort: str,
+}
+
+fn status_workers(db: Db) -> (list WorkerLine, error) {
+    let mut out = list WorkerLine;
+    let (st, pe) = db_prepare(db, "SELECT name, state, paused_until, model, effort FROM workers ORDER BY name");
+    if (pe != ok) { return out, pe; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok) { let _f = finalize(st); return out, se; }
+        if (rc != sqlite_step_row()) { break; }
+        push(out, WorkerLine { name: column_text(st, 0), state: column_text(st, 1), paused_until: column_int(st, 2),
+            model: column_text(st, 3), effort: column_text(st, 4) });
+    }
+    let _f = finalize(st);
+    return out, ok;
+}
+
+// Tasks picked by `tail` (a WHERE, ORDER BY and LIMIT written here, never
+// from input).
+fn tasks_by(db: Db, tail: str) -> (list Task, error) {
+    let mut out = list Task;
+    let (st, pe) = db_prepare(db, "SELECT " + task_cols() + " FROM tasks " + tail);
+    if (pe != ok) { return out, pe; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok) { let _f = finalize(st); return out, se; }
+        if (rc != sqlite_step_row()) { break; }
+        push(out, task_row(st));
+    }
+    let _f = finalize(st);
+    return out, ok;
+}
+
+fn count_rows(db: Db, sql: str) -> (int, error) {
+    let (st, pe) = db_prepare(db, sql);
+    if (pe != ok) { return 0, pe; }
+    let (rc, se) = step(st);
+    let mut n = 0;
+    if (se == ok && rc == sqlite_step_row()) { n = column_int(st, 0); }
+    let _f = finalize(st);
+    return n, se;
+}
+
+// When the service or the boss (`table`) was recorded as started, or 0.
+fn started_at_of(db: Db, table: str) -> int {
+    let (st, pe) = db_prepare(db, "SELECT started_at FROM " + table + " WHERE id = 1");
+    if (pe != ok) { return 0; }
+    let (rc, se) = step(st);
+    let mut at = 0;
+    if (se == ok && rc == sqlite_step_row()) { at = column_int(st, 0); }
+    let _f = finalize(st);
+    return at;
+}
+
+fn running_text(pid: int, started: int, now: int) -> str {
+    if (pid <= 0) { return "not running"; }
+    let mut s = "running (pid " + str(pid) + ")";
+    if (started > 0 && started <= now) { s = s + ", up " + dur_text(now - started); }
+    return s;
+}
+
+// The whole screen at time `now`, given the service's and the boss's pids
+// (0 when not running). On an error, what was drawn so far and the error.
+fn status_text(db: Db, now: int, service: int, boss: int) -> (str, error) {
+    let iso = utc_iso(now);
+    let mut out = "agentNet status at " + substr(iso, 0, 10) + " " + substr(iso, 11, 19) + " UTC\n\n";
+    out = out + "service: " + running_text(service, started_at_of(db, "service"), now) + "\n";
+    out = out + "boss: " + running_text(boss, started_at_of(db, "boss"), now) + "\n\n";
+
+    let (ws, we) = status_workers(db);
+    if (we != ok) { return out, we; }
+    let (running, re) = tasks_by(db, "WHERE state = 'running' ORDER BY id");
+    if (re != ok) { return out, re; }
+    let mut cells = list str;
+    push(cells, "NAME");
+    push(cells, "STATE");
+    push(cells, "TASK");
+    push(cells, "MODEL");
+    let mut busy = 0;
+    for (i in 0..len(ws)) {
+        let w = ws[i];
+        let mut state = w.state;
+        if (state == "paused" && w.paused_until > 0) { state = "paused " + until_text(w.paused_until, now); }
+        let mut task = "-";
+        let mut model = model_text(w.model, w.effort);
+        let mut found = false;
+        for (k in 0..len(running)) {
+            let t = running[k];
+            if (!found && t.worker == w.name) {
+                found = true;
+                busy = busy + 1;
+                task = str(t.id) + " for " + dur_text(now - t.started_at);
+                let mut m = w.model;
+                if (t.model != "") { m = t.model; }
+                let mut e = w.effort;
+                if (t.effort != "") { e = t.effort; }
+                model = model_text(m, e);
+            }
+        }
+        push(cells, w.name);
+        push(cells, excerpt(state, 60));
+        push(cells, task);
+        push(cells, model);
+    }
+    // a running task whose worker isn't on the list any more
+    let mut gone = 0;
+    for (k in 0..len(running)) {
+        let t = running[k];
+        let mut known = false;
+        for (i in 0..len(ws)) { if (ws[i].name == t.worker) { known = true; } }
+        if (!known) {
+            gone = gone + 1;
+            let mut name = t.worker;
+            if (name == "") { name = "-"; }
+            push(cells, excerpt(name, 32));
+            push(cells, "gone");
+            push(cells, str(t.id) + " for " + dur_text(now - t.started_at));
+            push(cells, model_text(t.model, t.effort));
+        }
+    }
+    if (len(ws) == 0 && gone == 0) {
+        out = out + "workers: none yet (agentNet add <name>)\n";
+    } else {
+        out = out + "workers: " + str(len(ws)) + " (" + str(busy) + " busy, at most " + str(max_workers(db)) + " at a time)\n";
+        out = out + table_text(cells, 4);
+    }
+    out = out + "\n";
+
+    let (nq, ce) = count_rows(db, "SELECT count(*) FROM tasks WHERE state = 'queued'");
+    if (ce != ok) { return out, ce; }
+    if (nq == 0) {
+        out = out + "queue: empty\n";
+    } else {
+        let shown = 5;
+        let (next, ne) = tasks_by(db, "WHERE state = 'queued' ORDER BY id LIMIT " + str(shown));
+        if (ne != ok) { return out, ne; }
+        out = out + "queue: " + plural(nq, "task", "tasks") + "\n";
+        let mut q = list str;
+        push(q, "ID");
+        push(q, "WORKER");
+        push(q, "WAITING");
+        push(q, "INSTRUCTIONS");
+        for (k in 0..len(next)) {
+            let t = next[k];
+            let mut who = "any";
+            if (t.want_worker != "") { who = t.want_worker; }
+            let mut waiting = "-";
+            if (t.not_before > now) { waiting = until_text(t.not_before, now); }
+            push(q, str(t.id));
+            push(q, who);
+            push(q, waiting);
+            push(q, excerpt(t.instructions, 60));
+        }
+        out = out + table_text(q, 4);
+        if (nq > len(next)) { out = out + "and " + str(nq - len(next)) + " more\n"; }
+    }
+
+    let (asks, ae) = tasks_by(db, "WHERE state = 'needs-input' ORDER BY id");
+    if (ae != ok) { return out, ae; }
+    if (len(asks) > 0) {
+        let mut ids = list str;
+        for (k in 0..len(asks)) { push(ids, str(asks[k].id)); }
+        out = out + "waiting for an answer: task " + str_join(ids, ", ") + "\n";
+    }
+    out = out + "\n";
+
+    let (fin, fe) = tasks_by(db, "WHERE state IN ('done', 'failed', 'cancelled') ORDER BY finished_at DESC, id DESC LIMIT 5");
+    if (fe != ok) { return out, fe; }
+    if (len(fin) == 0) {
+        out = out + "finished: none yet\n";
+    } else {
+        out = out + "last finished:\n";
+        let mut f = list str;
+        push(f, "ID");
+        push(f, "STATE");
+        push(f, "CHECK");
+        push(f, "WORKER");
+        push(f, "ENDED");
+        push(f, "INSTRUCTIONS");
+        for (k in 0..len(fin)) {
+            let t = fin[k];
+            let mut who = t.worker;
+            if (who == "") { who = "-"; }
+            let mut ended = "-";
+            if (t.finished_at > 0) { ended = dur_text(now - t.finished_at) + " ago"; }
+            push(f, str(t.id));
+            push(f, t.state);
+            push(f, verdict_word(t.state, t.verify, service > 0));
+            push(f, who);
+            push(f, ended);
+            push(f, excerpt(t.instructions, 50));
+        }
+        out = out + table_text(f, 6);
+    }
+    return out, ok;
+}
+
+// agentNet status [--watch]
+fn cmd_status(args: list str) -> int {
+    let mut watch = false;
+    for (i in 0..len(args)) {
+        if (args[i] == "--watch") { watch = true; }
+        else { return usage_error("status [--watch]"); }
+    }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet status: " + oe.msg); return 1; }
+    if (!watch) {
+        let (text, e) = status_text(db, unix_ms(), service_pid(db), boss_pid(db));
+        let _c = db_close(db);
+        if (e != ok) { eprint("agentNet status: " + e.msg); return 1; }
+        let _w = fd_write(1, text);
+        return 0;
+    }
+    // straight to fd 1, a whole frame per write, so nothing waits in a
+    // buffer and the screen never shows half a frame for long
+    let clear = chr(27) + "[H" + chr(27) + "[2J";
+    while (true) {
+        let started = now_ms();
+        let (text, e) = status_text(db, unix_ms(), service_pid(db), boss_pid(db));
+        let mut frame = clear + text;
+        if (e != ok) { frame = frame + "\nagentNet status: " + e.msg + "\n"; }
+        let we = fd_write(1, frame);
+        if (we != ok) { break; }  // the terminal or the pipe is gone
+        let left = started + 1000 - now_ms();
+        if (left > 0) { sleep_ms(left); }
+    }
+    let _c = db_close(db);
+    return 0;
+}
