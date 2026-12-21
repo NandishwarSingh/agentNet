@@ -1,0 +1,219 @@
+// Running Command Code headless in a worker's sandbox, and turning its
+// JSON event stream into a result.
+//
+// command-code -p <prompt> --output-format json prints one JSON object per
+// line on stdout: {"type":"event","event":{"type":...}} for each step, then
+// one {"type":"result",...} with the session id, the stop reason, token
+// counts and the final text. Problems go to stderr as plain text: a turn
+// cap hit exits 8, a bad model or a failed login exits 1 with no result.
+
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/poll.simp";
+import "../.toolchain/simple/lib/json.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "sandbox.simp";
+
+struct RunOpts {
+    max_turns: int,
+    model: str,      // "" for the worker's default
+    effort: str,
+    resume: str,     // a session id to continue, or ""
+    dir: str,        // folder inside the worker's home to run in, "" for the home
+    timeout_ms: int,
+    log_path: str,   // where the raw event stream is appended, "" for none
+}
+
+fn run_opts() -> RunOpts {
+    return RunOpts { max_turns: 100, model: "", effort: "", resume: "", dir: "", timeout_ms: 1800000, log_path: "" };
+}
+
+struct RunResult {
+    outcome: str,       // done, max-turns, timed-out, failed
+    session: str,
+    stop_reason: str,
+    final_text: str,
+    turns: int,
+    tool_calls: int,
+    tokens_in: int,
+    tokens_out: int,
+    cache_read: int,
+    duration_ms: int,
+    exit_code: int,
+    stderr: str,
+    cc_version: str,
+}
+
+fn run_result_empty() -> RunResult {
+    return RunResult { outcome: "failed", session: "", stop_reason: "", final_text: "", turns: 0, tool_calls: 0,
+        tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown" };
+}
+
+// The installed Command Code's version, from its package.json, found
+// through PATH the way the sandbox's PATH finds it.
+fn command_code_version() -> str {
+    let dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+    for (i in 0..len(dirs)) {
+        let bin = dirs[i] + "/command-code";
+        if (path_exists(bin)) {
+            let (real, re) = real_path(bin);
+            if (re != ok) { return "unknown"; }
+            // .../node_modules/command-code/dist/index.mjs -> .../command-code/package.json
+            let pkg = parent_dir(parent_dir(real)) + "/package.json";
+            let (text, fe) = read_file(pkg);
+            if (fe != ok) { return "unknown"; }
+            let (nodes, root, pe) = json_parse(text);
+            if (pe != ok) { return "unknown"; }
+            let v = json_get_key(nodes, root, "version");
+            if (v < 0 || json_kind(nodes, v) != json_kind_str()) { return "unknown"; }
+            return json_str_decoded(nodes, v);
+        }
+    }
+    return "unknown";
+}
+
+fn json_int(nodes: list JsonNode, obj: int, key: str) -> int {
+    let k = json_get_key(nodes, obj, key);
+    if (k < 0 || json_kind(nodes, k) != json_kind_num()) { return 0; }
+    return int(json_num_raw(nodes, k));
+}
+
+fn json_text(nodes: list JsonNode, obj: int, key: str) -> str {
+    let k = json_get_key(nodes, obj, key);
+    if (k < 0 || json_kind(nodes, k) != json_kind_str()) { return ""; }
+    return json_str_decoded(nodes, k);
+}
+
+// Fold one line of the event stream into the result so far.
+fn run_take_line(r_in: RunResult, line: str) -> RunResult {
+    let mut r = r_in;
+    if (len(str_trim(line)) == 0) { return r; }
+    let (nodes, root, pe) = json_parse(line);
+    if (pe != ok || json_kind(nodes, root) != json_kind_object()) { return r; }
+    let kind = json_text(nodes, root, "type");
+    if (kind == "event") {
+        let ev = json_get_key(nodes, root, "event");
+        if (ev >= 0) {
+            let et = json_text(nodes, ev, "type");
+            if (et == "turn_start") { r.turns = r.turns + 1; }
+            if (et == "tool_queued") { r.tool_calls = r.tool_calls + 1; }
+        }
+    } else if (kind == "result") {
+        r.session = json_text(nodes, root, "sessionId");
+        r.stop_reason = json_text(nodes, root, "stopReason");
+        r.final_text = json_text(nodes, root, "finalText");
+        r.duration_ms = json_int(nodes, root, "durationMs");
+        let sub = json_text(nodes, root, "subtype");
+        if (sub == "success") { r.outcome = "done"; }
+        else if (sub == "max_turns") { r.outcome = "max-turns"; }
+        else { r.outcome = "failed"; }
+        let u = json_get_key(nodes, root, "usage");
+        if (u >= 0) {
+            r.tokens_in = json_int(nodes, u, "inputTokens");
+            r.tokens_out = json_int(nodes, u, "outputTokens");
+            r.cache_read = json_int(nodes, u, "cacheReadTokens");
+        }
+    }
+    return r;
+}
+
+// Run one prompt on a worker. Never panics on bad output: anything it
+// can't parse is skipped, and the exit code and stderr say what happened.
+fn run_command_code(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> RunResult {
+    let mut r = run_result_empty();
+    r.cc_version = command_code_version();
+    let mut cmd = list str;
+    push(cmd, "command-code");
+    push(cmd, "-p");
+    push(cmd, prompt);
+    push(cmd, "--output-format");
+    push(cmd, "json");
+    push(cmd, "--max-turns");
+    push(cmd, str(o.max_turns));
+    push(cmd, "--skip-onboarding");
+    push(cmd, "--yolo");
+    if (o.model != "") { push(cmd, "--model"); push(cmd, o.model); }
+    if (o.effort != "") { push(cmd, "--effort"); push(cmd, o.effort); }
+    if (o.resume != "") { push(cmd, "--resume"); push(cmd, o.resume); }
+    let mut full = list str;
+    if (o.dir != "") {
+        // start in a folder inside the home: cd there, then exec command-code
+        push(full, "/bin/sh");
+        push(full, "-c");
+        push(full, "cd \"$1\" && shift && exec \"$@\"");
+        push(full, "sh");
+        push(full, o.dir);
+    }
+    for (i in 0..len(cmd)) { push(full, cmd[i]); }
+    let (sargs, ae) = box_args(home, port_lo, full);
+    if (ae != ok) { r.stderr = ae.msg; return r; }
+    let mut po = proc_opts();
+    po.stderr_pipe = true;
+    po.new_group = true;
+    // start from the worker's home: the sandbox can't read where we are
+    let cde = change_dir(home);
+    if (cde != ok) { r.stderr = cde.msg; return r; }
+    let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), po);
+    if (se != ok) { r.stderr = se.msg; return r; }
+    let _a = fd_close(p.stdin);
+    let _b = fd_close(p.cdp_in);
+    let _c = fd_close(p.cdp_out);
+    let mut fds = list int;
+    push(fds, p.stdout);
+    push(fds, p.stderr);
+    let mut pending = "";
+    let mut err_text = "";
+    let mut open = 2;
+    let deadline = now_ms() + o.timeout_ms;
+    let mut timed_out = false;
+    while (open > 0) {
+        let left = deadline - now_ms();
+        if (left <= 0) { timed_out = true; break; }
+        let (rev, pe) = poll_fds(fds, left);
+        if (pe != ok) { break; }
+        // stdout: events, one per line
+        if (fds[0] >= 0 && poll_ready(rev[0])) {
+            let (chunk, re) = fd_read(fds[0], 65536);
+            if (re != ok || len(chunk) == 0) {
+                let _x = fd_close(fds[0]);
+                fds[0] = -1;
+                open = open - 1;
+            } else {
+                if (o.log_path != "") { let _l = append_file(o.log_path, chunk); }
+                pending = pending + chunk;
+                while (true) {
+                    let nl = str_find(pending, "\n");
+                    if (nl < 0) { break; }
+                    r = run_take_line(r, substr(pending, 0, nl));
+                    pending = substr(pending, nl + 1, len(pending));
+                }
+            }
+        }
+        // stderr: kept, up to 64 KB
+        if (fds[1] >= 0 && poll_ready(rev[1])) {
+            let (chunk, re) = fd_read(fds[1], 65536);
+            if (re != ok || len(chunk) == 0) {
+                let _y = fd_close(fds[1]);
+                fds[1] = -1;
+                open = open - 1;
+            } else if (len(err_text) < 65536) {
+                err_text = err_text + chunk;
+            }
+        }
+    }
+    if (len(pending) > 0) { r = run_take_line(r, pending); }
+    if (timed_out) { let _k = proc_kill_group(p.pid, 9); }
+    for (i in 0..2) { if (fds[i] >= 0) { let _z = fd_close(fds[i]); } }
+    let (code, _we) = proc_wait(p.pid);
+    r.exit_code = code;
+    r.stderr = str_trim(err_text);
+    if (timed_out) {
+        r.outcome = "timed-out";
+    } else if (code == 8) {
+        r.outcome = "max-turns";
+    } else if (code != 0) {
+        r.outcome = "failed";
+    }
+    return r;
+}

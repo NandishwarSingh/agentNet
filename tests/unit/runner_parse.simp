@@ -1,0 +1,33 @@
+// The runner's parser over recordings of real Command Code output, line by
+// line, with no sandbox: runs on Linux too.
+import "../../src/runner.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn parse_file(path: str) -> RunResult {
+    let (text, e) = read_file(path);
+    let mut r = run_result_empty();
+    if (e != ok) { r.stderr = e.msg; return r; }
+    let (lines, _se) = str_split(text, "\n");
+    for (i in 0..len(lines)) { r = run_take_line(r, lines[i]); }
+    return r;
+}
+
+fn show(name: str, r: RunResult) {
+    print(name + ": outcome " + r.outcome + ", turns " + str(r.turns) + ", tool calls " + str(r.tool_calls) +
+        ", tokens " + str(r.tokens_in) + "/" + str(r.cache_read) + "/" + str(r.tokens_out) +
+        ", " + str(r.duration_ms) + " ms, stop " + r.stop_reason + ", session " + str(len(r.session)) + " chars, final [" + r.final_text + "]");
+}
+
+fn main() -> int {
+    show("simple", parse_file("tests/fixtures/command-code/simple.ndjson"));
+    show("tools", parse_file("tests/fixtures/command-code/tools.ndjson"));
+    let cap = parse_file("tests/fixtures/command-code/cap.ndjson");
+    print("cap: outcome " + cap.outcome + ", stop " + cap.stop_reason + ", final text starts " + str(len(cap.final_text) > 0));
+    let mut r = run_result_empty();
+    r = run_take_line(r, "not json");
+    r = run_take_line(r, "{broken");
+    r = run_take_line(r, "[1,2,3]");
+    r = run_take_line(r, "{\"type\":\"result\",\"subtype\":\"weird\"}");
+    print("junk: outcome " + r.outcome + ", turns " + str(r.turns));
+    return 0;
+}

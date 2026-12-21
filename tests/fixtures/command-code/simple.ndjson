@@ -1,0 +1,23 @@
+{"type":"event","event":{"type":"run_start","sessionId":"708eca75-d8ac-4168-a551-5c78be659236"}}
+{"type":"event","event":{"type":"turn_start","turnNumber":1}}
+{"type":"event","event":{"type":"message_start"}}
+{"type":"event","event":{"type":"model_request_start","model":"deepseek/deepseek-v4.1-flash"}}
+{"type":"event","event":{"type":"model_trace","traceId":"f232bebbb9dacd23202bd7301bc7bd95"}}
+{"type":"event","event":{"type":"thinking_start"}}
+{"type":"event","event":{"type":"thinking_delta","delta":"The"}}
+{"type":"event","event":{"type":"thinking_delta","delta":" user asks"}}
+{"type":"event","event":{"type":"thinking_delta","delta":" to"}}
+{"type":"event","event":{"type":"thinking_delta","delta":" reply with exactly \""}}
+{"type":"event","event":{"type":"thinking_delta","delta":"hello from cc-c"}}
+{"type":"event","event":{"type":"thinking_delta","delta":"\". Simple"}}
+{"type":"event","event":{"type":"thinking_delta","delta":"."}}
+{"type":"event","event":{"type":"thinking_end","text":"The user asks to reply with exactly \"hello from cc-c\". Simple."}}
+{"type":"event","event":{"type":"text_delta","delta":"hello"}}
+{"type":"event","event":{"type":"message_update","content":[{"type":"thinking","thinking":"The user asks to reply with exactly \"hello from cc-c\". Simple.","signature":""},{"type":"text","text":"hello"}]}}
+{"type":"event","event":{"type":"text_delta","delta":" from cc-c"}}
+{"type":"event","event":{"type":"message_update","content":[{"type":"thinking","thinking":"The user asks to reply with exactly \"hello from cc-c\". Simple.","signature":""},{"type":"text","text":"hello from cc-c"}]}}
+{"type":"event","event":{"type":"model_request_end","model":"deepseek/deepseek-v4.1-flash","usage":{"inputTokens":15490,"outputTokens":21,"cacheReadTokens":5888,"cacheWriteTokens":0},"stopReason":"stop"}}
+{"type":"event","event":{"type":"message_end","content":[{"type":"thinking","thinking":"The user asks to reply with exactly \"hello from cc-c\". Simple.","signature":""},{"type":"text","text":"hello from cc-c"}]}}
+{"type":"event","event":{"type":"turn_end","turnNumber":1,"hadToolCalls":false,"usage":{"inputTokens":15490,"outputTokens":21,"cacheReadTokens":5888,"cacheWriteTokens":0}}}
+{"type":"event","event":{"type":"run_end","result":{"finalText":"hello from cc-c","stopReason":"end_turn","turnCount":1,"usage":{"inputTokens":15490,"outputTokens":21,"cacheReadTokens":5888,"cacheWriteTokens":0},"systemPromptTokens":null,"nextState":{"sessionId":"708eca75-d8ac-4168-a551-5c78be659236","messages":[{"role":"user","content":[{"type":"text","text":"Reply with exactly: hello from cc-c"}],"meta":{"source":"user","createdAt":1797877380587,"messageId":"9de24985-64be-4aa1-ad2b-5659758257a6"}},{"role":"assistant","content":[{"type":"thinking","thinking":"The user asks to reply with exactly \"hello from cc-c\". Simple.","signature":""},{"type":"text","text":"hello from cc-c"}],"meta":{"source":"model","createdAt":1797877387046,"messageId":"240ba5bf-bca1-4148-b12e-04835844bdb7"}}],"interrupted":false,"modState":{"workspace":{"cwd":"/sandbox/w1","platform":"darwin","branch":null,"gitStatus":null,"recentCommits":[],"additionalDirectories":[]},"compaction":{"tokens":15528,"basis":{"role":"assistant","content":[{"type":"thinking","thinking":"The user asks to reply with exactly \"hello from cc-c\". Simple.","signature":""},{"type":"text","text":"hello from cc-c"}],"meta":{"source":"model","createdAt":1797877387046,"messageId":"240ba5bf-bca1-4148-b12e-04835844bdb7"}}}}}}}}
+{"type":"result","subtype":"success","sessionId":"708eca75-d8ac-4168-a551-5c78be659236","stopReason":"end_turn","usage":{"inputTokens":15490,"outputTokens":21,"cacheReadTokens":5888,"cacheWriteTokens":0},"durationMs":6500,"finalText":"hello from cc-c"}

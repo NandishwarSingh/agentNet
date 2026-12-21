@@ -8,6 +8,7 @@
 // schema_migrations; running again changes nothing.
 
 import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/time.simp";
 
 struct Migration {
     name: str,
@@ -58,6 +59,14 @@ fn migrations() -> list Migration {
         sql: "ALTER TABLE workers ADD COLUMN port_lo INTEGER NOT NULL DEFAULT 0;" +
             "CREATE UNIQUE INDEX workers_by_port ON workers(port_lo) WHERE port_lo > 0;",
     });
+    // Times before this were taken from the monotonic clock by mistake;
+    // anything below 10^12 (before 2001) can't be a real wall-clock time.
+    push(out, Migration {
+        name: "20261222003000_wall_clock_times",
+        sql: "UPDATE workers SET created_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE created_at < 1000000000000;" +
+            "UPDATE workers SET updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE updated_at < 1000000000000;" +
+            "UPDATE schema_migrations SET applied_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE applied_at < 1000000000000;",
+    });
     return out;
 }
 
@@ -98,7 +107,7 @@ fn migrate_with(db: Db, list_in: list Migration) -> (int, error) {
                 return 0, ie;
             }
             let _b1 = bind_text(ins, 1, m.name);
-            let _b2 = bind_int(ins, 2, now_ms());
+            let _b2 = bind_int(ins, 2, unix_ms());
             let (_rc, se) = step(ins);
             let _f = finalize(ins);
             if (se != ok) {

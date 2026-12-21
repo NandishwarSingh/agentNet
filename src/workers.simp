@@ -9,6 +9,8 @@ import "cli.simp";
 import "db.simp";
 import "paths.simp";
 import "sandbox.simp";
+import "runner.simp";
+import "../.toolchain/simple/lib/time.simp";
 
 struct Worker {
     name: str,
@@ -86,7 +88,7 @@ fn free_port_block(db: Db) -> (int, error) {
 fn worker_insert(db: Db, w: Worker) -> error {
     let (st, pe) = db_prepare(db, "INSERT INTO workers (name, sandbox, adopted, model, effort, state, port_lo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if (pe != ok) { return pe; }
-    let now = now_ms();
+    let now = unix_ms();
     let mut adopted = 0;
     if (w.adopted) { adopted = 1; }
     let _1 = bind_text(st, 1, w.name);
@@ -146,6 +148,9 @@ fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> 
     let mut o = proc_opts();
     o.stderr_pipe = true;
     o.new_group = true;
+    // start from the worker's home: the sandbox can't read where we are
+    let cde = change_dir(home);
+    if (cde != ok) { return "", -1, cde; }
     let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), o);
     if (se != ok) { return "", -1, se; }
     let _a = fd_close(p.stdin);
@@ -413,5 +418,48 @@ fn cmd_exec(args: list str) -> int {
     if (ce != ok) { eprint("agentNet exec: " + ce.msg); return 1; }
     let xe = proc_exec(sandbox_exec_path(), sargs, box_env(w.name, w.sandbox, w.port_lo));
     eprint("agentNet exec: " + xe.msg);
+    return 1;
+}
+
+// agentNet run <name> <prompt> [--max-turns N] [--timeout S]: run one
+// prompt on a worker now and print the parsed result.
+fn cmd_run(args: list str) -> int {
+    let mut name = "";
+    let mut prompt = "";
+    let mut o = run_opts();
+    let mut i = 0;
+    while (i < len(args)) {
+        let a = args[i];
+        if (a == "--max-turns" || a == "--timeout") {
+            if (i + 1 >= len(args)) { return usage_error(a + " needs a number"); }
+            let n = int(args[i + 1]);
+            if (n <= 0) { return usage_error(a + " needs a number above 0"); }
+            if (a == "--max-turns") { o.max_turns = n; } else { o.timeout_ms = n * 1000; }
+            i = i + 2;
+        } else if (name == "") { name = a; i = i + 1; }
+        else if (prompt == "") { prompt = a; i = i + 1; }
+        else { return usage_error("run: put the prompt in quotes"); }
+    }
+    if (name == "" || prompt == "") { return usage_error("run: agentNet run <name> \"<prompt>\""); }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet run: " + oe.msg); return 1; }
+    let (w, found, ge) = worker_get(db, name);
+    let _c = db_close(db);
+    if (ge != ok) { eprint("agentNet run: " + ge.msg); return 1; }
+    if (!found) { eprint("agentNet run: no worker called " + name); return 1; }
+    o.model = w.model;
+    o.effort = w.effort;
+    let me = mkdir_p(dir + "/runs");
+    if (me == ok) { o.log_path = dir + "/runs/" + utc_iso(unix_ms()) + "-" + name + ".ndjson"; }
+    let r = run_command_code(w.name, w.sandbox, w.port_lo, prompt, o);
+    print("outcome: " + r.outcome);
+    if (r.final_text != "") { print("final text: " + r.final_text); }
+    print("session: " + r.session);
+    print("turns: " + str(r.turns) + ", tool calls: " + str(r.tool_calls));
+    print("tokens: " + str(r.tokens_in) + " in (" + str(r.cache_read) + " from cache), " + str(r.tokens_out) + " out");
+    print("time: " + str(r.duration_ms) + " ms, exit " + str(r.exit_code) + ", command-code " + r.cc_version);
+    if (r.stderr != "") { print("stderr: " + r.stderr); }
+    if (o.log_path != "") { print("events: " + o.log_path); }
+    if (r.outcome == "done") { return 0; }
     return 1;
 }

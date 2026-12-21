@@ -18,6 +18,8 @@ fn usage() -> str {
         "                        add a worker (and log it in), or adopt a sandbox\n" +
         "  rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)\n" +
         "  ls                    workers and what they are doing\n" +
+        "  run <name> \"<prompt>\" [--max-turns N] [--timeout S]\n" +
+        "                        run one prompt on a worker now and show the result\n" +
         "  exec <name> [--] <command> [args...]\n" +
         "                        run a command in a worker's sandbox\n" +
         "  status                workers, tasks and the queue\n" +

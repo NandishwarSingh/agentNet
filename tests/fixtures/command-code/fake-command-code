@@ -1,0 +1,29 @@
+#!/bin/sh
+# A stand-in for command-code -p ... --output-format json. It replays
+# recordings of the real thing, chosen by the first word of the prompt,
+# and keeps its arguments in $HOME/last-args so a test can check them.
+printf '%s\n' "$@" > "$HOME/last-args"
+f="$HOME/fixtures"
+prompt="$2"
+case "$prompt" in
+    simple*) cat "$f/simple.ndjson" ;;
+    tools*) cat "$f/tools.ndjson" ;;
+    cap*) cat "$f/cap.ndjson"
+          echo "Warning: Reached maximum conversation turns (1). The response may be incomplete. Retry with --max-turns 2 to extend the budget." >&2
+          exit 8 ;;
+    badmodel*) echo 'Error: unknown model "no/such-model".' >&2
+               echo 'Run "cmd --list-models" to see all available models' >&2
+               exit 1 ;;
+    hang*) sleep 60 ;;
+    garbage*) echo "not json at all"
+              echo '{"type":"event","event":{"type":"turn_start"}}'
+              echo '{broken json'
+              cat "$f/simple.ndjson" ;;
+    split*) while IFS= read -r line; do
+                head=$(printf '%s' "$line" | cut -c1-40)
+                tail=$(printf '%s' "$line" | cut -c41-)
+                printf '%s' "$head"; sleep 0.02; printf '%s\n' "$tail"
+            done < "$f/simple.ndjson" ;;
+    noresult*) echo '{"type":"event","event":{"type":"turn_start"}}' ;;
+    *) echo "fake command-code: no recording for: $prompt" >&2; exit 2 ;;
+esac
