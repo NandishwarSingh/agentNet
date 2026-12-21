@@ -67,7 +67,7 @@ Those numbers are the baseline phase D is measured against.
 
 | Phase | State |
 |---|---|
-| A | In progress: A1, A2, A3, A4 done; A5 (poll and non-blocking waits in Simple) doing |
+| A | In progress: A1 to A6 done; A7 (MCP over stdio in Simple) next |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -87,8 +87,8 @@ Those numbers are the baseline phase D is measured against.
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
 | A4 | Gap list for agentNet in simple-lang | One simple-lang issue per missing piece, each with the agentNet step it unblocks | 1 h | done 2026-12-21: simple-lang #22 poll (A5), #23 proc_wait with WNOHANG (A5), #24 SIGTERM and SIGINT (A6), #25 JSON-RPC and MCP over stdio (A7, B5) | simple | |
-| A5 | Polling many pipes and non-blocking waits in Simple | A simple-lang example reads from 3 child processes at once with poll and reaps each with a non-blocking wait; examples pass on macOS and Linux CI, `leaks --atExit` shows 0, docs updated | 3 h | doing | simple | |
-| A6 | Signals in Simple | A simple-lang example catches SIGTERM and SIGINT, finishes its work and exits 0; same checks as A5 | 2 h | todo | simple | |
+| A5 | Polling many pipes and non-blocking waits in Simple | A simple-lang example reads from 3 child processes at once with poll and reaps each with a non-blocking wait; examples pass on macOS and Linux CI, `leaks --atExit` shows 0, docs updated | 3 h | done 2026-12-21: simple-lang 02d0222 adds lib/poll.simp (poll_fds, poll_ready for any revents bit) and proc_try_wait (WNOHANG); examples/poll.simp reads 3 children at once, times out on a silent pipe and reaps each without blocking, fd count unchanged, leaks 0, --no-opt identical; CI green on ubuntu and macos (run 50853931792, on 5354dfc which includes it) | simple | |
+| A6 | Signals in Simple | A simple-lang example catches SIGTERM and SIGINT, finishes its work and exits 0; same checks as A5 | 2 h | done 2026-12-21: simple-lang 5354dfc adds lib/signal.simp (signal_hold blocks, signal_take returns and consumes from the main loop, no handler) and makes proc_spawn start children with an empty signal mask; examples/signal.simp takes SIGTERM and SIGINT once each, a poll loop stops on a SIGTERM from another process and exits 0, and a child dies on kill -TERM (exit 143; with the old proc_spawn it ignored it and ran its full 5 s); leaks 0, CI green on ubuntu and macos (run 50853931792) | simple | |
 | A7 | JSON-RPC and MCP over stdio in Simple | lib/mcp.simp serves initialize, tools/list and tools/call over stdio; an example tool server answers a scripted client and Claude Code lists its tools | 3 h | todo | simple | |
 
 ### A.3 The command and the workers
