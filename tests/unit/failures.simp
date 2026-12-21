@@ -1,0 +1,34 @@
+// Telling failures apart (PLAN.md C2), and how long to wait.
+import "../../src/failures.simp";
+import "../../src/runner.simp";
+
+fn r(outcome: str, code: int, error: str, stderr: str, final: str, session: str) -> RunResult {
+    let mut x = run_result_empty();
+    x.outcome = outcome;
+    x.exit_code = code;
+    x.error_text = error;
+    x.stderr = stderr;
+    x.final_text = final;
+    x.session = session;
+    return x;
+}
+
+fn main() -> int {
+    print("done: " + failure_kind(r("done", 0, "", "", "all good", "s1")));
+    print("turn cap: " + failure_kind(r("max-turns", 8, "", "Warning: Reached maximum conversation turns", "", "s1")));
+    print("timeout: " + failure_kind(r("timed-out", -1, "", "", "", "")));
+    print("no network (real wording): " + failure_kind(r("failed", 1, "Error: Unable to connect to the API. Please check your network connection.", "", "", "s1")));
+    print("fetch failed: " + failure_kind(r("failed", 1, "", "TypeError: fetch failed", "", "")));
+    print("usage limit: " + failure_kind(r("failed", 1, "Error: Usage limit reached. Try again in 2 minutes.", "", "", "s1")));
+    print("429: " + failure_kind(r("failed", 1, "", "API error 429 Too Many Requests", "", "")));
+    print("the worker talking about rate limits isn't a limit: " + failure_kind(r("failed", 1, "", "", "I added rate limiting and a quota check", "s1")));
+    print("killed by a signal: " + failure_kind(r("failed", 137, "", "", "", "")));
+    print("exit 0 without a result: " + failure_kind(r("failed", 0, "", "", "", "")));
+    print("bad model: " + failure_kind(r("failed", 1, "", "Error: unknown model \"x\".", "", "")));
+    print("max tries: connection " + str(max_attempts("connection")) + ", crash " + str(max_attempts("crash")));
+    print("pause for 'Try again in 2 minutes.': " + str(pause_ms("Error: Usage limit reached. Try again in 2 minutes.")));
+    print("pause for 'resets in 3 hours': " + str(pause_ms("limit resets in 3 hours")));
+    print("pause for 'retry after 45': " + str(pause_ms("429: retry after 45")));
+    print("pause with no time given (no AGENTNET_PAUSE_MS): " + str(pause_ms("Usage limit reached.")));
+    return 0;
+}

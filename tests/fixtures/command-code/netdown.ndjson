@@ -1,0 +1,24 @@
+{"type":"event","event":{"type":"run_start","sessionId":"f4375dce-58a5-483d-9f07-8c0872ad4afa"}}
+{"type":"event","event":{"type":"turn_start","turnNumber":1}}
+{"type":"event","event":{"type":"message_start"}}
+{"type":"event","event":{"type":"model_request_start","model":"deepseek/deepseek-v4.1-flash"}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":3,"error":"POST /v1/generate → network error: fetch failed","delayMs":1000}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":4,"error":"POST /v1/generate → network error: fetch failed","delayMs":1000}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":5,"error":"POST /v1/generate → network error: fetch failed","delayMs":1600}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":6,"error":"POST /v1/generate → network error: fetch failed","delayMs":3200}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":7,"error":"POST /v1/generate → network error: fetch failed","delayMs":6400}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":8,"error":"POST /v1/generate → network error: fetch failed","delayMs":10000}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"api_retry","attempt":9,"error":"POST /v1/generate → network error: fetch failed","delayMs":10000}}
+{"type":"event","event":{"type":"model_trace","traceId":"ed53524beea32413afc1825d7ed81d7b"}}
+{"type":"event","event":{"type":"run_error","error":{"name":"TransportError","message":"POST /v1/generate → network error: fetch failed"}}}
+{"type":"event","event":{"type":"run_end","result":{"finalText":"","stopReason":"run_error","turnCount":1,"usage":{"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0},"systemPromptTokens":null,"nextState":{"sessionId":"f4375dce-58a5-483d-9f07-8c0872ad4afa","messages":[{"role":"user","content":[{"type":"text","text":"Reply with: hi"}],"meta":{"source":"user","createdAt":1797886957253,"messageId":"2238e113-cc07-43a6-a827-d5370ef9cab3"}}],"interrupted":false,"modState":{"workspace":{"cwd":"/sandbox/w1","platform":"darwin","branch":null,"gitStatus":null,"recentCommits":[],"additionalDirectories":[]}}}}}}
+{"type":"result","subtype":"error","sessionId":"f4375dce-58a5-483d-9f07-8c0872ad4afa","usage":{"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0},"durationMs":35346,"finalText":"","error":"Error: Unable to connect to the API. Please check your network connection."}

@@ -24,6 +24,7 @@ import "workers.simp";
 import "runner.simp";
 import "workspace.simp";
 import "verify.simp";
+import "failures.simp";
 import "jobs.simp";
 
 extern fn getpid() -> i32;
@@ -251,6 +252,71 @@ fn take_off(db: Db, dir: str, a_in: Active, reason: str) {
     slog(dir, "task " + str(a.task_id) + " taken off " + a.worker + " (" + reason + "), back in the queue with its partial work");
 }
 
+// A run ended in a failure worth handling without the boss (see
+// failures.simp): keep its partial work and requeue the task, pausing the
+// worker after a limit, or give up and fail the task after too many tries.
+fn handle_failure(db: Db, dir: str, a: Active, r: RunResult, kind: str) {
+    let mut said = r.last_text;
+    if (r.cur_text != "") { said = r.cur_text; }
+    let mut msg = str_trim(r.error_text);
+    if (msg == "") { msg = str_trim(r.stderr); }
+    if (msg == "") { msg = "exit " + str(r.exit_code); }
+    let first = first_line_of(msg);
+    if (kind == "quota") {
+        let until = unix_ms() + pause_ms(msg);
+        let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'paused', paused_until = ? WHERE name = ?");
+        if (pe == ok) {
+            let _1 = bind_int(st, 1, until);
+            let _2 = bind_text(st, 2, a.worker);
+            let (_rc, _se) = step(st);
+            let _f = finalize(st);
+        }
+        let _e = event_add(db, "worker-down", 0, a.worker, "paused until " + utc_iso(until) + ": " + first);
+        let me = save_partial(db, dir, a.w, a.t, said, "worker " + a.worker + " hit a usage limit");
+        if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't requeue: " + me.msg); }
+        slog(dir, a.worker + " paused until " + utc_iso(until) + " (" + first + "); task " + str(a.task_id) + " back in the queue");
+        return;
+    }
+    let (t, _found, _ge) = task_get(db, a.task_id);
+    let attempt = t.attempts + 1;
+    let limit = max_attempts(kind);
+    if (attempt >= limit) {
+        let mut cols = list str;
+        push(cols, "session");
+        push(cols, r.session);
+        push(cols, "result");
+        push(cols, "gave up after " + str(limit) + " tries (" + kind + "): " + msg);
+        let me = task_move_set(db, a.task_id, "running", "failed", cols, "gave up after " + str(limit) + " tries (" + kind + "): " + first);
+        if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't fail it: " + me.msg); }
+        slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": gave up after " + str(limit) + " tries (" + kind + ")");
+        return;
+    }
+    let delay = retry_delay_ms(kind, attempt);
+    let mut why = "the connection to the model dropped";
+    if (kind == "crash") { why = "the run crashed (exit " + str(r.exit_code) + ")"; }
+    let me = save_partial(db, dir, a.w, a.t, said, why + ", try " + str(attempt) + " of " + str(limit - 1));
+    if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't requeue: " + me.msg); return; }
+    let re = task_retry_later(db, a.task_id, unix_ms() + delay);
+    if (re != ok) { slog(dir, "task " + str(a.task_id) + ": " + re.msg); }
+    slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + why + "; trying again in " + str(delay / 1000) + " s");
+}
+
+fn first_line_of(s: str) -> str {
+    let nl = str_find(s, "\n");
+    if (nl < 0) { return s; }
+    return substr(s, 0, nl);
+}
+
+// Paused workers whose time is up are ready again.
+fn unpause(db: Db, dir: str) {
+    let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'ready' WHERE state = 'paused' AND paused_until <= ?");
+    if (pe != ok) { return; }
+    let _b = bind_int(st, 1, unix_ms());
+    let (_rc, _se) = step(st);
+    let _f = finalize(st);
+    if (db_changes(db) > 0) { slog(dir, str(db_changes(db)) + " paused worker(s) ready again"); }
+}
+
 // Workers being removed: their run is taken off and the worker row goes.
 fn handle_removals(db: Db, dir: str, active: list Active) -> list Active {
     let mut still = list Active;
@@ -349,6 +415,7 @@ fn cmd_serve(args: list str) -> int {
     for (k in 0..len(pending)) { verifies = begin_verify(db, dir, verifies, pending[k]); }
     let mut stop = 0;
     while (stop == 0) {
+        unpause(db, dir);
         active = handle_removals(db, dir, active);
         active = assign(db, dir, active);
         let mut fds = list int;
@@ -376,8 +443,13 @@ fn cmd_serve(args: list str) -> int {
             if (len(rev) > 0 && pe == ok) { a.h = run_step(a.h, rev[2 * k], rev[2 * k + 1]); }
             if (!run_open(a.h) || run_late(a.h)) {
                 let r = run_finish(a.h);
-                finish_task(db, dir, a, r);
-                if (r.outcome == "done") { verifies = begin_verify(db, dir, verifies, a.task_id); }
+                let kind = failure_kind(r);
+                if (kind == "connection" || kind == "quota" || kind == "crash") {
+                    handle_failure(db, dir, a, r, kind);
+                } else {
+                    finish_task(db, dir, a, r);
+                    if (r.outcome == "done") { verifies = begin_verify(db, dir, verifies, a.task_id); }
+                }
             } else {
                 push(still, a);
             }
@@ -436,7 +508,7 @@ fn self_path() -> str {
 
 fn pass_env() -> list str {
     let mut e = list str;
-    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR"];
+    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS"];
     for (i in 0..len(names)) {
         let (v, has) = env(names[i]);
         if (has) { push(e, names[i] + "=" + v); }

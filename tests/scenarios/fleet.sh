@@ -41,7 +41,7 @@ mkworker w2
 wait_for 60 '[ "$(state 1)" = done ]' && ok "a worker added later takes the task and finishes it" || no "w2 finishing task 1"
 took=$(( $(date +%s) - start ))
 [ $took -le 60 ] && ok "within a minute of being added (${took}s)" || no "took ${took}s"
-grep -q 'Another worker (w1) started this task and was stopped: worker w1 was removed' "$AGENTNET_HOME/boxes/w2/last-prompt" && grep -q 'Halfway: README changed' "$AGENTNET_HOME/boxes/w2/last-prompt" && ok "w2 was told what w1 did and said" || no "handoff in w2's prompt"
+grep -q 'An earlier attempt at this task (on worker w1) was stopped: worker w1 was removed' "$AGENTNET_HOME/boxes/w2/last-prompt" && grep -q 'Halfway: README changed' "$AGENTNET_HOME/boxes/w2/last-prompt" && ok "w2 was told what w1 did and said" || no "handoff in w2's prompt"
 d=$(db "SELECT diff_path FROM tasks WHERE id = 1")
 grep -q '^+partial-work' "$d" && grep -q '^+finished' "$d" && ok "the final diff has w1's and w2's work" || no "final diff"
 

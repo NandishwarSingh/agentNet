@@ -106,7 +106,7 @@ fn save_partial(db: Db, dir: str, w: Worker, t: Task, said: str, reason: str) ->
         let we = write_file(tdir + "/partial.diff", diff);
         if (we == ok) { kept = str(diff_files(diff)) + " changed file(s) kept"; }
     }
-    let mut note = "Another worker (" + w.name + ") started this task and was stopped: " + reason + ".\n";
+    let mut note = "An earlier attempt at this task (on worker " + w.name + ") was stopped: " + reason + ".\n";
     if (de == ok && len(diff) > 0) {
         note = note + "Its changes so far are already applied in this repository: check them, keep what's right and finish the task.\n";
     }

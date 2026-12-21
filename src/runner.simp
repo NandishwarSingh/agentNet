@@ -43,6 +43,7 @@ struct RunResult {
     exit_code: int,
     stderr: str,
     cc_version: str,
+    error_text: str,    // the result's "error" field, when it ended in one
     last_text: str,     // the worker's last finished message, for a handoff
     cur_text: str,      // the message it was writing when the stream ended
 }
@@ -50,7 +51,7 @@ struct RunResult {
 fn run_result_empty() -> RunResult {
     return RunResult { outcome: "failed", session: "", stop_reason: "", final_text: "", turns: 0, tool_calls: 0,
         tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown",
-        last_text: "", cur_text: "" };
+        error_text: "", last_text: "", cur_text: "" };
 }
 
 // The installed Command Code's version, from its package.json, found
@@ -120,6 +121,7 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
         r.session = json_text(nodes, root, "sessionId");
         r.stop_reason = json_text(nodes, root, "stopReason");
         r.final_text = json_text(nodes, root, "finalText");
+        r.error_text = json_text(nodes, root, "error");
         r.duration_ms = json_int(nodes, root, "durationMs");
         let sub = json_text(nodes, root, "subtype");
         if (sub == "success") { r.outcome = "done"; }

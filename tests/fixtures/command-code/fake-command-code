@@ -37,6 +37,19 @@ case "$prompt" in
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;
     good*) echo "good" >> README.md; cat "$f/simple.ndjson" ;;
+    flaky*) n=$(cat "$HOME/flaky-count" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/flaky-count"
+            if [ "$n" -lt 2 ]; then
+                cat "$f/netdown.ndjson"; echo "Error: Unable to connect to the API. Please check your network connection." >&2; exit 1
+            fi
+            echo "flaky-done" >> README.md; cat "$f/simple.ndjson" ;;
+    netdown*) cat "$f/netdown.ndjson"; echo "Error: Unable to connect to the API. Please check your network connection." >&2; exit 1 ;;
+    quota*) if [ "$AGENTNET_WORKER" = w1 ]; then
+                echo '{"type":"result","subtype":"error","sessionId":"q1","usage":{},"durationMs":10,"finalText":"","error":"Error: Usage limit reached. Try again in 2 minutes."}'
+                echo "Error: Usage limit reached. Try again in 2 minutes." >&2; exit 1
+            fi
+            echo "quota-done-by-$AGENTNET_WORKER" >> README.md; cat "$f/simple.ndjson" ;;
+    crashonce*) if [ ! -f "$HOME/crashed" ]; then touch "$HOME/crashed"; kill -9 $$; fi
+                echo "after-crash" >> README.md; cat "$f/simple.ndjson" ;;
     halfway*) printf '%s' "$2" > "$HOME/last-prompt"
                if grep -q partial-work README.md; then
                    echo "finished" >> README.md

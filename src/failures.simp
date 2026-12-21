@@ -1,0 +1,87 @@
+// What went wrong with a run, and what to do about it (PLAN.md C2).
+//
+//   connection  the worker couldn't reach its model: try again later, with
+//               a growing delay, keeping the partial work; give up after 5
+//   quota       the worker hit a usage or rate limit: pause that worker
+//               until its reset time (30 min if none is given) and give the
+//               task to another worker
+//   crash       the run died (killed by a signal, or ended without a
+//               result): run it again, keeping the partial work; give up
+//               after 3
+//   failed      a real failure (turn cap, timeout, bad model...): the task
+//               fails and the boss hears about it
+//
+// Only the run's error text and stderr are read, never the worker's own
+// messages: a task about rate limiting would otherwise pause its worker.
+// AGENTNET_RETRY_BASE_MS and AGENTNET_PAUSE_MS shorten the waits (tests).
+
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "runner.simp";
+
+fn has_any(text: str, words: list str) -> bool {
+    for (i in 0..len(words)) { if (str_contains(text, words[i])) { return true; } }
+    return false;
+}
+
+fn failure_kind(r: RunResult) -> str {
+    if (r.outcome == "done") { return "ok"; }
+    if (r.outcome == "max-turns" || r.outcome == "timed-out") { return "failed"; }
+    let text = str_to_lower(r.error_text + "\n" + r.stderr);
+    let mut quota = list str;
+    push(quota, "usage limit"); push(quota, "quota"); push(quota, "rate limit"); push(quota, "rate-limit");
+    push(quota, "too many requests"); push(quota, " 429"); push(quota, "out of credits"); push(quota, "insufficient credit");
+    push(quota, "credit balance"); push(quota, "limit reached");
+    if (has_any(text, quota)) { return "quota"; }
+    let mut conn = list str;
+    push(conn, "unable to connect"); push(conn, "network"); push(conn, "connection error"); push(conn, "connection reset");
+    push(conn, "fetch failed"); push(conn, "econnreset"); push(conn, "etimedout"); push(conn, "enotfound");
+    push(conn, "econnrefused"); push(conn, "socket hang up"); push(conn, "eai_again");
+    if (has_any(text, conn)) { return "connection"; }
+    if (r.exit_code >= 128 || r.exit_code < 0) { return "crash"; }
+    if (r.exit_code == 0 && r.session == "") { return "crash"; }
+    return "failed";
+}
+
+fn max_attempts(kind: str) -> int {
+    if (kind == "connection") { return 5; }
+    if (kind == "crash") { return 3; }
+    return 1;
+}
+
+fn env_int(name: str, fallback: int) -> int {
+    let (v, has) = env(name);
+    if (!has) { return fallback; }
+    let n = int(v);
+    if (n <= 0) { return fallback; }
+    return n;
+}
+
+// How long to wait before attempt number `attempt` (1 for the first retry).
+fn retry_delay_ms(kind: str, attempt: int) -> int {
+    let mut base = env_int("AGENTNET_RETRY_BASE_MS", 30000);
+    if (kind == "crash") { base = base / 6; }
+    let mut d = base;
+    for (i in 1..attempt) { d = d * 2; }
+    if (d > 600000) { d = 600000; }
+    return d;
+}
+
+// How long to pause a worker after a limit: from "in N seconds/minutes/
+// hours" or "retry after N" in the message, else AGENTNET_PAUSE_MS or 30 min.
+fn pause_ms(message: str) -> int {
+    let (words, _se) = str_split(str_to_lower(message), " ");
+    for (i in 0..len(words)) {
+        let n = int(words[i]);
+        if (n > 0 && i + 1 < len(words)) {
+            let unit = words[i + 1];
+            if (str_starts_with(unit, "sec")) { return n * 1000; }
+            if (str_starts_with(unit, "min")) { return n * 60000; }
+            if (str_starts_with(unit, "hour")) { return n * 3600000; }
+        }
+        if (words[i] == "after" && i + 1 < len(words) && int(words[i + 1]) > 0 && i > 0 && str_starts_with(words[i - 1], "retry")) {
+            return int(words[i + 1]) * 1000;
+        }
+    }
+    return env_int("AGENTNET_PAUSE_MS", 1800000);
+}

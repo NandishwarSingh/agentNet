@@ -1,0 +1,16 @@
+done: ok
+turn cap: failed
+timeout: failed
+no network (real wording): connection
+fetch failed: connection
+usage limit: quota
+429: quota
+the worker talking about rate limits isn't a limit: failed
+killed by a signal: crash
+exit 0 without a result: crash
+bad model: failed
+max tries: connection 5, crash 3
+pause for 'Try again in 2 minutes.': 120000
+pause for 'resets in 3 hours': 10800000
+pause for 'retry after 45': 45000
+pause with no time given (no AGENTNET_PAUSE_MS): 1800000

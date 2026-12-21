@@ -32,16 +32,18 @@ struct Task {
     finished_at: int,
     model: str,
     effort: str,
+    attempts: int,      // runs that ended in a retried failure
+    not_before: int,    // unix ms before which nobody may claim it again
 }
 
 fn task_none() -> Task {
     return Task { id: 0, repo: "", base: "", instructions: "", test_cmd: "", want_worker: "", worker: "",
         state: "", session: "", result: "", diff_path: "", verify: "", created_at: 0, started_at: 0, finished_at: 0,
-        model: "", effort: "" };
+        model: "", effort: "", attempts: 0, not_before: 0 };
 }
 
 fn task_cols() -> str {
-    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort";
+    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort, attempts, not_before";
 }
 
 fn task_row(st: Stmt) -> Task {
@@ -51,6 +53,7 @@ fn task_row(st: Stmt) -> Task {
         session: column_text(st, 8), result: column_text(st, 9), diff_path: column_text(st, 10), verify: column_text(st, 11),
         created_at: column_int(st, 12), started_at: column_int(st, 13), finished_at: column_int(st, 14),
         model: column_text(st, 15), effort: column_text(st, 16),
+        attempts: column_int(st, 17), not_before: column_int(st, 18),
     };
 }
 
@@ -194,9 +197,10 @@ fn task_move(db: Db, id: int, from: str, to: str, detail: str) -> error {
 // another claimer takes the same task first, it looks again.
 fn task_claim(db: Db, worker: str) -> (Task, bool, error) {
     for (attempt in 0..5) {
-        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'queued' AND (want_worker = '' OR want_worker = ?) ORDER BY id LIMIT 1");
+        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'queued' AND (want_worker = '' OR want_worker = ?) AND not_before <= ? ORDER BY id LIMIT 1");
         if (pe != ok) { return task_none(), false, pe; }
         let _b = bind_text(st, 1, worker);
+        let _n = bind_int(st, 2, unix_ms());
         let (rc, se) = step(st);
         let mut id = 0;
         if (se == ok && rc == sqlite_step_row()) { id = column_int(st, 0); }
@@ -226,4 +230,16 @@ fn task_recover(db: Db) -> (int, error) {
         if (me == ok) { n = n + 1; }
     }
     return n, ok;
+}
+
+// After a retried failure: count the attempt, and keep the task out of
+// reach until `not_before` (unix ms).
+fn task_retry_later(db: Db, id: int, not_before: int) -> error {
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET attempts = attempts + 1, not_before = ? WHERE id = ?");
+    if (pe != ok) { return pe; }
+    let _1 = bind_int(st, 1, not_before);
+    let _2 = bind_int(st, 2, id);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    return se;
 }
