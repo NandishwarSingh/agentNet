@@ -6,6 +6,8 @@ usage: agentNet <command> [arguments]
                         add a worker, or adopt an existing sandbox
   rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
   ls                    workers and what they are doing
+  exec <name> [--] <command> [args...]
+                        run a command in a worker's sandbox
   status                workers, tasks and the queue
   logs <task>           a task's output so far
   events                follow events that need the boss

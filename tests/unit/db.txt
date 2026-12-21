@@ -1,10 +1,10 @@
 first open: true
 tables: events schema_migrations tasks workers
-migrations recorded: 1
+migrations recorded: 2
 second run: applied 0, ok true
 tables unchanged: events schema_migrations tasks workers
 failing migration: applied 0, error true
 after the failure: events schema_migrations tasks workers
-migrations recorded: 1
+migrations recorded: 2
 journal mode: true
 cleaned up: true
