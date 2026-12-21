@@ -37,6 +37,8 @@ wait_for 30 '[ "$(state 1)" = done ]' && ok "a flaky connection: done in the end
 [ "$(db "SELECT attempts FROM tasks WHERE id = 1")" = 2 ] && ok "after two retried attempts" || no "attempts $(db "SELECT attempts FROM tasks WHERE id = 1")"
 grep -q 'task 1 on w1: the connection to the model dropped; trying again in 0 s' "$AGENTNET_HOME/service.log" && ok "each retry is logged" || no "retry log"
 grep -q 'task 1' "$tmp/events" && no "the boss heard about a retried hiccup" || ok "the boss isn't bothered by a retried hiccup"
+[ "$(db "SELECT group_concat(kind, ',') FROM (SELECT kind FROM runs WHERE task_id = 1 ORDER BY id)")" = "connection,connection,ok" ] && ok "each run is recorded with how it ended" || no "runs: $(db "SELECT group_concat(kind) FROM runs WHERE task_id = 1")"
+[ "$(db "SELECT sum(tokens_in) FROM runs WHERE task_id = 1")" = 15490 ] && ok "and its token counts" || no "run tokens $(db "SELECT sum(tokens_in) FROM runs WHERE task_id = 1")"
 
 "$bin" task "fake:netdown" --repo "$repo" --worker w1 > /dev/null    # 2
 wait_for 40 '[ "$(state 2)" = failed ]' && ok "a connection that never comes back: failed" || no "netdown: $(state 2)"

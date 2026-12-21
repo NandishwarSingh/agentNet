@@ -35,6 +35,7 @@ out=$("$bin" rm w1 2>&1) && echo "$out" | grep -q "task 1 went back to the queue
 if ps -axo command= | grep -F "$AGENTNET_HOME/boxes/w1" | grep -v grep > /dev/null; then no "w1's processes left running"; else ok "nothing of w1's run left running"; fi
 grep -q '^+partial-work' "$AGENTNET_HOME/tasks/1/partial.diff" && ok "its partial change is kept" || no "partial.diff"
 grep -q 'Halfway: README changed, tests next.' "$AGENTNET_HOME/tasks/1/handoff.txt" && ok "and what it last said" || no "handoff note"
+[ "$(db "SELECT kind || ' ' || worker FROM runs WHERE task_id = 1 ORDER BY id LIMIT 1")" = "removed w1" ] && ok "the run that was cut short is recorded as removed" || no "removed run"
 
 start=$(date +%s)
 mkworker w2

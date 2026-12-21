@@ -100,6 +100,31 @@ struct Active {
     h: RunHandle,
     w: Worker,
     t: Task,
+    model: str,
+    started_at: int,    // unix ms
+}
+
+// One row per run in the runs table, whatever its end: kind is ok,
+// failed, connection, quota, crash, removed or stopped.
+fn record_run(db: Db, a: Active, r: RunResult, kind: str) {
+    let (st, pe) = db_prepare(db, "INSERT INTO runs (task_id, worker, model, started_at, finished_at, outcome, kind, turns, tool_calls, tokens_in, tokens_out, cache_read, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    if (pe != ok) { return; }
+    let now = unix_ms();
+    let _1 = bind_int(st, 1, a.task_id);
+    let _2 = bind_text(st, 2, a.worker);
+    let _3 = bind_text(st, 3, a.model);
+    let _4 = bind_int(st, 4, a.started_at);
+    let _5 = bind_int(st, 5, now);
+    let _6 = bind_text(st, 6, r.outcome);
+    let _7 = bind_text(st, 7, kind);
+    let _8 = bind_int(st, 8, r.turns);
+    let _9 = bind_int(st, 9, r.tool_calls);
+    let _10 = bind_int(st, 10, r.tokens_in);
+    let _11 = bind_int(st, 11, r.tokens_out);
+    let _12 = bind_int(st, 12, r.cache_read);
+    let _13 = bind_int(st, 13, now - a.started_at);
+    let (_rc, _se) = step(st);
+    let _f = finalize(st);
 }
 
 // What a finished run means for its task: its changes are collected as a
@@ -252,7 +277,7 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
             slog(dir, "task " + str(t.id) + " on " + w.name + ": couldn't start: " + se.msg);
             continue;
         }
-        push(active, Active { worker: w.name, task_id: t.id, h: h, w: w, t: t });
+        push(active, Active { worker: w.name, task_id: t.id, h: h, w: w, t: t, model: o.model, started_at: unix_ms() });
         if (resume) { slog(dir, "task " + str(t.id) + " continued on " + w.name + " (same conversation)"); }
         else { slog(dir, "task " + str(t.id) + " started on " + w.name); }
     }
@@ -275,6 +300,7 @@ fn take_off(db: Db, dir: str, a_in: Active, reason: str) {
     }
     if (run_open(a.h)) { let _k = run_stop(a.h, 9); }
     let r = run_finish(a.h);
+    record_run(db, a, r, "removed");
     let mut said = r.last_text;
     if (r.cur_text != "") { said = r.cur_text; }
     let me = save_partial(db, dir, a.w, a.t, said, reason);
@@ -416,6 +442,7 @@ fn stop_all(db: Db, dir: str, active: list Active) {
     for (k in 0..len(left)) {
         if (run_open(left[k].h)) { let _k = run_stop(left[k].h, 9); }
         let r = run_finish(left[k].h);
+        record_run(db, left[k], r, "stopped");
         let mut said = r.last_text;
         if (r.cur_text != "") { said = r.cur_text; }
         let me = save_partial(db, dir, left[k].w, left[k].t, said, "the service stopped");
@@ -474,6 +501,7 @@ fn cmd_serve(args: list str) -> int {
             if (!run_open(a.h) || run_late(a.h)) {
                 let r = run_finish(a.h);
                 let kind = failure_kind(r);
+                record_run(db, a, r, kind);
                 if (kind == "connection" || kind == "quota" || kind == "crash") {
                     handle_failure(db, dir, a, r, kind);
                 } else {
