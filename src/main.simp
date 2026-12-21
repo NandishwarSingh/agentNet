@@ -6,6 +6,7 @@ import "task_cmds.simp";
 import "service.simp";
 import "mcp_server.simp";
 import "events.simp";
+import "boss.simp";
 
 fn main() -> int {
     if (argc() < 2) {

@@ -1,7 +1,7 @@
 agentNet: unknown command: frobnicate
 usage: agentNet <command> [arguments]
 
-  up                    start the service and the boss session
+  up [--no-boss]        start the service, then the boss (Claude Code) here
   down                  stop the service, the boss and every worker
   add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                         add a worker (and log it in), or adopt a sandbox

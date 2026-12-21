@@ -1,0 +1,146 @@
+// The boss: a Claude Code session outside any sandbox, with agentNet's MCP
+// server and the boss's instructions (boss/instructions.md) already set.
+// agentNet up starts the service, then becomes the boss in this terminal
+// (proc_exec keeps the pid, which the boss table records); agentNet down
+// ends both.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/json.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "../build/gen/profiles.simp";
+import "cli.simp";
+import "workers.simp";
+import "service.simp";
+
+// When process `pid` started, as ps prints it ("" if there's no such
+// process). It survives exec, so it tells the boss apart from a new
+// process that got the same pid.
+fn proc_start(pid: int) -> str {
+    if (pid <= 0 || proc_kill(pid, 0) != ok) { return ""; }
+    let mut a = list str;
+    push(a, "-o");
+    push(a, "lstart=");
+    push(a, "-p");
+    push(a, str(pid));
+    let (out, code, e) = proc_run("ps", a, list str);
+    if (e != ok || code != 0) { return ""; }
+    return str_trim(out);
+}
+
+// The pid of the running boss, or 0: the recorded process, if it's still
+// the same process (same start time).
+fn boss_pid(db: Db) -> int {
+    let (st, pe) = db_prepare(db, "SELECT pid, proc_start FROM boss WHERE id = 1");
+    if (pe != ok) { return 0; }
+    let (rc, se) = step(st);
+    let mut pid = 0;
+    let mut started = "";
+    if (se == ok && rc == sqlite_step_row()) { pid = column_int(st, 0); started = column_text(st, 1); }
+    let _f = finalize(st);
+    if (pid <= 0 || started == "" || proc_start(pid) != started) { return 0; }
+    return pid;
+}
+
+fn boss_record(db: Db, pid: int) -> error {
+    let started = proc_start(pid);
+    if (started == "") { return fail("can't read this process's start time"); }
+    let (st, pe) = db_prepare(db, "INSERT OR REPLACE INTO boss (id, pid, proc_start, started_at) VALUES (1, ?, ?, ?)");
+    if (pe != ok) { return pe; }
+    let _1 = bind_int(st, 1, pid);
+    let _s = bind_text(st, 2, started);
+    let _2 = bind_int(st, 3, unix_ms());
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    return se;
+}
+
+// up may replace itself with Claude Code, and print's buffer would be lost
+// then, so it writes straight to fd 1.
+fn say(s: str) {
+    let _e = fd_write(1, s + "\n");
+}
+
+fn find_on_path(name: str) -> str {
+    let (path, _hp) = env("PATH");
+    let (dirs, _se) = str_split(path, ":");
+    for (i in 0..len(dirs)) {
+        if (len(dirs[i]) > 0 && path_exists(dirs[i] + "/" + name)) { return dirs[i] + "/" + name; }
+    }
+    return "";
+}
+
+// The MCP config the boss starts with: agentNet mcp, on this state folder.
+fn boss_mcp_config(dir: str) -> str {
+    return "{\"mcpServers\":{\"agentNet\":{\"command\":" + json_quote(self_path()) +
+        ",\"args\":[\"mcp\"],\"env\":{\"AGENTNET_HOME\":" + json_quote(dir) + "}}}}\n";
+}
+
+// agentNet up [--no-boss]
+fn cmd_up(args: list str) -> int {
+    let mut boss = true;
+    for (i in 0..len(args)) {
+        if (args[i] == "--no-boss") { boss = false; }
+        else { return usage_error("up [--no-boss]"); }
+    }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet up: " + oe.msg); return 1; }
+    let (spid, already, se) = start_service(db, dir);
+    if (se != ok) { let _c = db_close(db); eprint("agentNet up: " + se.msg); return 1; }
+    if (already) { say("agentNet is already running (pid " + str(spid) + ")"); }
+    else { say("agentNet is running (pid " + str(spid) + "), log: " + dir + "/service.log"); }
+    if (!boss) { let _c = db_close(db); return 0; }
+    let bpid = boss_pid(db);
+    if (bpid > 0) {
+        let _c = db_close(db);
+        say("the boss is already running (pid " + str(bpid) + ")");
+        return 0;
+    }
+    let claude = find_on_path("claude");
+    if (claude == "") { let _c = db_close(db); eprint("agentNet up: Claude Code (claude) isn't on PATH; the service is running without a boss"); return 1; }
+    let bdir = dir + "/boss";
+    let me = mkdir_p(bdir);
+    if (me != ok) { let _c = db_close(db); eprint("agentNet up: " + me.msg); return 1; }
+    let cfg = bdir + "/mcp.json";
+    let we = write_file(cfg, boss_mcp_config(dir));
+    if (we != ok) { let _c = db_close(db); eprint("agentNet up: " + we.msg); return 1; }
+    let re = boss_record(db, my_pid());
+    let _c = db_close(db);
+    if (re != ok) { eprint("agentNet up: " + re.msg); return 1; }
+    let mut a = list str;
+    push(a, "--mcp-config");
+    push(a, cfg);
+    push(a, "--append-system-prompt");
+    push(a, boss_instructions());
+    push(a, "--allowedTools");
+    push(a, "mcp__agentNet");
+    let xe = proc_exec(claude, a, env_list());
+    eprint("agentNet up: couldn't start Claude Code: " + xe.msg);
+    return 1;
+}
+
+// agentNet down: end the boss and the service.
+fn cmd_down(args: list str) -> int {
+    if (len(args) != 0) { return usage_error("down takes no arguments"); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet down: " + oe.msg); return 1; }
+    let bpid = boss_pid(db);
+    if (bpid > 0) {
+        let _k = proc_kill(bpid, 15);
+        let deadline = now_ms() + 10000;
+        let started = proc_start(bpid);
+        while (now_ms() < deadline && proc_start(bpid) == started) { sleep_ms(100); }
+        if (proc_start(bpid) == started) { let _k9 = proc_kill(bpid, 9); }
+        print("stopped the boss (pid " + str(bpid) + ")");
+    }
+    let spid = service_pid(db);
+    let (was, se) = stop_service(db);
+    let _c = db_close(db);
+    if (se != ok) { eprint("agentNet down: " + se.msg); return 1; }
+    if (was) { print("stopped agentNet (pid " + str(spid) + ")"); }
+    else if (bpid == 0) { print("agentNet isn't running"); }
+    return 0;
+}

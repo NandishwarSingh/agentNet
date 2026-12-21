@@ -374,68 +374,43 @@ fn pass_env() -> list str {
     return e;
 }
 
-// agentNet up: start the service in the background, once.
-fn cmd_up(args: list str) -> int {
-    if (len(args) != 0) { return usage_error("up takes no arguments"); }
-    let (db, dir, oe) = open_state();
-    if (oe != ok) { eprint("agentNet up: " + oe.msg); return 1; }
+// Start the service in the background unless it's running. Returns its
+// pid and whether it was already running.
+fn start_service(db: Db, dir: str) -> (int, bool, error) {
     let running = service_pid(db);
-    if (running > 0) {
-        let _c = db_close(db);
-        print("agentNet is already running (pid " + str(running) + ")");
-        return 0;
-    }
+    if (running > 0) { return running, true, ok; }
     let mut a = list str;
     push(a, "serve");
     let mut o = proc_opts();
     o.new_group = true;
     let (p, se) = proc_spawn_with(self_path(), a, pass_env(), o);
-    if (se != ok) { let _c = db_close(db); eprint("agentNet up: " + se.msg); return 1; }
+    if (se != ok) { return 0, false, se; }
     let _x1 = fd_close(p.stdin);
     let _x2 = fd_close(p.stdout);
     let _x3 = fd_close(p.cdp_in);
     let _x4 = fd_close(p.cdp_out);
     let deadline = now_ms() + 5000;
     while (now_ms() < deadline) {
-        if (service_pid(db) == p.pid) {
-            let _c = db_close(db);
-            print("agentNet is running (pid " + str(p.pid) + "), log: " + dir + "/service.log");
-            return 0;
-        }
+        if (service_pid(db) == p.pid) { return p.pid, false, ok; }
         let (done, code, _we) = proc_try_wait(p.pid);
-        if (done) {
-            let _c = db_close(db);
-            eprint("agentNet up: the service exited at once (code " + str(code) + "); see " + dir + "/service.log");
-            return 1;
-        }
+        if (done) { return 0, false, fail("the service exited at once (code " + str(code) + "); see " + dir + "/service.log"); }
         sleep_ms(50);
     }
-    let _c = db_close(db);
-    eprint("agentNet up: the service didn't start within 5 s; see " + dir + "/service.log");
-    return 1;
+    return 0, false, fail("the service didn't start within 5 s; see " + dir + "/service.log");
 }
 
-// agentNet down: stop the service, which stops its workers.
-fn cmd_down(args: list str) -> int {
-    if (len(args) != 0) { return usage_error("down takes no arguments"); }
-    let (db, _dir, oe) = open_state();
-    if (oe != ok) { eprint("agentNet down: " + oe.msg); return 1; }
+// Stop the service; true if one was running.
+fn stop_service(db: Db) -> (bool, error) {
     let pid = service_pid(db);
-    if (pid == 0) { let _c = db_close(db); print("agentNet isn't running"); return 0; }
+    if (pid == 0) { return false, ok; }
     let ke = proc_kill(pid, 15);
-    if (ke != ok) { let _c = db_close(db); eprint("agentNet down: " + ke.msg); return 1; }
+    if (ke != ok) { return true, ke; }
     let deadline = now_ms() + 20000;
     while (now_ms() < deadline) {
-        if (!is_agentnet(pid)) {
-            let _c = db_close(db);
-            print("stopped agentNet (pid " + str(pid) + ")");
-            return 0;
-        }
+        if (!is_agentnet(pid)) { return true, ok; }
         sleep_ms(100);
     }
-    let _c = db_close(db);
-    eprint("agentNet down: pid " + str(pid) + " is still running after 20 s");
-    return 1;
+    return true, fail("the service (pid " + str(pid) + ") is still running after 20 s");
 }
 
 // agentNet verify <task>: check a done task's work now and print the verdict.

@@ -71,6 +71,10 @@ fn migrations() -> list Migration {
         name: "20261222010000_service",
         sql: "CREATE TABLE service (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL, started_at INTEGER NOT NULL);",
     });
+    push(out, Migration {
+        name: "20261222020000_boss",
+        sql: "CREATE TABLE boss (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL, proc_start TEXT NOT NULL, started_at INTEGER NOT NULL);",
+    });
     return out;
 }
 

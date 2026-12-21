@@ -30,7 +30,7 @@ repo_real=$(cd "$repo" && pwd -P)
 
 "$bin" task "fake:edit change the readme" --repo "$repo" --worker w1 > /dev/null
 "$bin" task "fake:edit change the readme" --repo "$repo" --base "$base1" --worker w2 > /dev/null
-"$bin" up > /dev/null
+"$bin" up --no-boss > /dev/null
 wait_for 20 '[ "$(state 1)$(state 2)" = donedone ]' && ok "both tasks done" || no "both tasks done"
 ws1="$AGENTNET_HOME/boxes/w1/agentnet/tasks/1/repo"; ws2="$AGENTNET_HOME/boxes/w2/agentnet/tasks/2/repo"
 [ "$(cat "$AGENTNET_HOME/boxes/w1/last-cwd")" = "$(cd "$ws1" && pwd -P)" ] && ok "the worker ran inside its task's clone" || no "worker cwd"

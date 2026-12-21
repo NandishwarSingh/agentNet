@@ -12,7 +12,7 @@ fn version() -> str {
 fn usage() -> str {
     return "usage: agentNet <command> [arguments]\n" +
         "\n" +
-        "  up                    start the service and the boss session\n" +
+        "  up [--no-boss]        start the service, then the boss (Claude Code) here\n" +
         "  down                  stop the service, the boss and every worker\n" +
         "  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]\n" +
         "                        add a worker (and log it in), or adopt a sandbox\n" +

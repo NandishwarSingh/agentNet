@@ -35,7 +35,7 @@ repo_real=$(cd "$repo" && pwd -P)
 "$bin" task "fake:good, no test" --repo "$repo" > /dev/null                      # 3
 "$bin" task "fake:good" --repo "$repo" --test "cat $login" > /dev/null           # 4
 "$bin" task "fake:good" --repo "$repo" --test "touch $repo_real/escaped" > /dev/null  # 5
-"$bin" up > /dev/null
+"$bin" up --no-boss > /dev/null
 wait_for 40 '[ -n "$(verdict 1)" ] && [ -n "$(verdict 2)" ] && [ -n "$(verdict 3)" ] && [ -n "$(verdict 4)" ] && [ -n "$(verdict 5)" ]' || no "all five checked"
 verdict 1 | grep -q '^passed: make test' && ok "a good change passes" || { no "good change: $(verdict 1)"; }
 verdict 2 | grep -q '^failed: make test exited' && verdict 2 | grep -q 'FAIL readme_has_good' && ok "a bad change fails, naming the failing test" || no "bad change: $(verdict 2)"
@@ -55,7 +55,7 @@ sleep 0.5
 "$bin" down > /dev/null
 [ -z "$(verdict 6)" ] && ok "down leaves an interrupted check without a verdict" || no "interrupted check got: $(verdict 6)"
 if ps -axo command= | grep -F "$AGENTNET_HOME/verify" | grep -v grep > /dev/null; then no "check processes left after down"; else ok "nothing of the check left running"; fi
-"$bin" up > /dev/null
+"$bin" up --no-boss > /dev/null
 wait_for 20 '[ -n "$(verdict 6)" ]' && verdict 6 | grep -q '^passed' && ok "the check runs again after up and passes" || no "rerun: $(verdict 6)"
 "$bin" down > /dev/null
 exit $fail

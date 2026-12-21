@@ -28,9 +28,9 @@ at=@; git init -q "$tmp/repo"; git -C "$tmp/repo" -c user.name=t -c user.email="
 for i in 1 2 3; do "$bin" task "fake:slow task $i" --repo "$tmp/repo" > /dev/null; done
 "$bin" task "fake:simple for w3 only" --repo "$tmp/repo" --worker w3 > /dev/null
 
-out=$("$bin" up) && echo "$out" | grep -q 'agentNet is running (pid' && ok "up starts it" || no "up starts it"
+out=$("$bin" up --no-boss) && echo "$out" | grep -q 'agentNet is running (pid' && ok "up starts it" || no "up starts it"
 pid=$(db "SELECT pid FROM service")
-"$bin" up | grep -q "already running (pid $pid)" && ok "a second up says it's running" || no "second up"
+"$bin" up --no-boss | grep -q "already running (pid $pid)" && ok "a second up says it's running" || no "second up"
 wait_for 20 '[ "$(state 1)$(state 2)$(state 3)" = donedonedone ]' && ok "three tasks done" || no "three tasks done"
 [ "$(db "SELECT count(DISTINCT worker) FROM tasks WHERE id <= 3")" = 2 ] && ok "both logged-in workers were used" || no "both workers used"
 overlap=0
@@ -53,7 +53,7 @@ kill -0 "$pid" 2>/dev/null && no "service process still alive" || ok "the servic
 "$bin" down | grep -q "isn't running" && ok "down again says it isn't running" || no "second down"
 
 db "INSERT INTO service (id, pid, started_at) VALUES (1, 999999, 0)"
-"$bin" up | grep -q 'agentNet is running' && ok "a dead service's leftover record doesn't block up" || no "stale record"
+"$bin" up --no-boss | grep -q 'agentNet is running' && ok "a dead service's leftover record doesn't block up" || no "stale record"
 wait_for 10 '[ "$(state $hang)" = running ]' && ok "the requeued task runs again after a restart" || no "resume after restart"
 "$bin" down > /dev/null
 exit $fail
