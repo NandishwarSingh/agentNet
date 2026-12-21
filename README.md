@@ -85,15 +85,9 @@ This makes `~/.agentnet/boxes/w1` and runs `command-code login` inside the new
 sandbox, in your terminal. With `--no-login` you can do that later with
 `agentNet exec w1 command-code login`.
 
-> [!IMPORTANT]
-> A new worker still shows `needs-login` in `agentNet ls` after you log in
-> (agentNet doesn't check again yet), and gets no tasks in that state. Adopt
-> it once to fix that; after this, `rm --purge` won't delete the folder.
->
-> ```sh
-> agentNet rm w1
-> agentNet add w1 --adopt ~/.agentnet/boxes/w1
-> ```
+The worker shows `needs-login` until then. While it's running, the service
+checks each such worker every 15 seconds and marks it `ready` once Command
+Code is logged in, so it starts taking tasks without another step.
 
 `agentNet ls` shows each worker with its state, test ports, model and sandbox.
 A worker can have its own model and reasoning effort (`--model`, `--effort` on
@@ -257,7 +251,7 @@ down                  stop the service, the boss and every worker
 add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                       add a worker (and log it in), or adopt a sandbox
 rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
-ls                    workers and what they are doing
+ls                    workers, their state, test ports, model and sandbox
 run <name> "<prompt>" [--max-turns N] [--timeout S]
                       run one prompt on a worker now and show the result
 exec <name> [--] <command> [args...]
@@ -268,8 +262,10 @@ tasks [--state <state>]  the tasks and where each stands
 cancel <task>         cancel a task
 answer <task> "<text>"  answer a task, or send it back with feedback
 verify <task>         check a done task's work again
-status                workers, tasks and the queue
+status [--watch]      workers, tasks and the queue; --watch redraws it every second
 logs <task>           a task's output so far
+stats [--hours N]     tokens, turns, time and retries per task and worker
+                      in the last N hours (default 24)
 events [--since <id>] [--once]
                       follow the events that need the boss, one line each
 set <name> <value>    change a setting (max-workers, 1 to 64)
@@ -279,8 +275,8 @@ help                  this text
 version               print the version
 ```
 
-That's `agentNet help` without its first line. `status` and `logs` aren't
-built yet (PLAN.md D2 and B1) and exit 3. Other exit codes: 0 when it worked,
+That's `agentNet help` without its first line. `logs` isn't built yet
+(PLAN.md B1) and exits 3. Other exit codes: 0 when it worked,
 1 when the command failed, 2 for bad usage. Where agentNet keeps each file is
 in [docs/tasks.md](docs/tasks.md#files).
 
@@ -291,12 +287,12 @@ end over MCP with agentNet's own check, and a fleet that held up in a 5-task
 test with fake workers (a busy worker removed, one added, a simulated 2-minute
 network cut, a usage limit) and on real workers through a removal and a
 resumed follow-up. One C5 figure, the load with 4 workers, waits on a fourth
-login. Phase D is this install script and docs (D3), then stats, a live
-status view, retiring the old setup and the benchmark.
+login. In phase D, this install script and docs, `agentNet stats` and
+`agentNet status --watch` are built; retiring the old setup and the benchmark
+against the old setup's numbers are next.
 
-Known gaps: `status` and `logs` aren't built, a new worker needs the adopt
-step above, and nothing puts a task in `needs-input` yet, so a worker can't
-stop to ask a question.
+Known gaps: `logs` isn't built, and nothing puts a task in `needs-input`
+yet, so a worker can't stop to ask a question.
 
 ## Building and testing
 

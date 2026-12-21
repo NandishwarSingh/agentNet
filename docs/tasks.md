@@ -26,8 +26,9 @@ only means the worker finished: the check's verdict is stored next to it and
 reported as its own event. There is also a `needs-input` state, which
 `agentNet answer` accepts, but nothing puts a task in it yet.
 
-Cancelling a running task marks it cancelled straight away but doesn't stop
-the worker's run; whatever that run produces is ignored.
+Cancelling a running task marks it cancelled straight away; the service
+stops the worker's run within a second, records it in the runs table as
+cancelled, and the worker is free for the next task.
 
 ## Claiming
 

@@ -77,6 +77,7 @@ fn stat_kinds() -> list str {
     push(out, "crash");
     push(out, "removed");
     push(out, "stopped");
+    push(out, "cancelled");
     return out;
 }
 

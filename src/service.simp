@@ -363,6 +363,90 @@ fn first_line_of(s: str) -> str {
     return substr(s, 0, nl);
 }
 
+// Tasks cancelled while they run (agentNet cancel, or the boss's
+// task_cancel): their run is stopped, so it spends nothing more and the
+// worker is free for the next task.
+fn handle_cancels(db: Db, dir: str, active: list Active) -> list Active {
+    let mut still = list Active;
+    for (k in 0..len(active)) {
+        let a = active[k];
+        let (t, found, ge) = task_get(db, a.task_id);
+        if (ge == ok && (!found || t.state == "cancelled")) {
+            if (run_open(a.h)) { let _k = run_stop(a.h, 9); }
+            let r = run_finish(a.h);
+            record_run(db, a, r, "cancelled");
+            slog(dir, "task " + str(a.task_id) + " was cancelled; stopped its run on " + a.worker);
+        } else {
+            push(still, a);
+        }
+    }
+    return still;
+}
+
+// A worker added without a login stays needs-login until Command Code is
+// logged in inside its sandbox. The service checks one such worker at a
+// time, taking turns, with `command-code status` run as a job so the loop
+// never waits on it.
+struct LoginCheck {
+    worker: str,
+    job: Job,
+    running: bool,
+    next_at: int,   // unix ms of the next check
+    last: str,      // the worker checked last, for taking turns
+}
+
+fn login_check_none() -> LoginCheck {
+    return LoginCheck { worker: "", job: job_none(), running: false, next_at: 0, last: "" };
+}
+
+fn login_check_ms() -> int { return env_int("AGENTNET_LOGIN_CHECK_MS", 15000); }
+
+fn login_check_start(db: Db, dir: str, lc_in: LoginCheck) -> LoginCheck {
+    let mut lc = lc_in;
+    lc.next_at = unix_ms() + login_check_ms();
+    let (ws, le) = worker_list(db);
+    if (le != ok) { return lc; }
+    // the first needs-login worker after the one checked last, wrapping
+    let n = len(ws);
+    let mut from = -1;
+    for (k in 0..n) { if (ws[k].name == lc.last) { from = k; } }
+    let mut pick = -1;
+    for (j in 1..n + 1) {
+        let k = (from + j) % n;
+        if (pick < 0 && k >= 0 && ws[k].state == "needs-login") { pick = k; }
+    }
+    if (pick < 0) { return lc; }
+    let w = ws[pick];
+    let mut cmd = list str;
+    push(cmd, "command-code");
+    push(cmd, "status");
+    let (j, je) = job_start(w.sandbox, w.port_lo, w.name, list str, cmd, 30000);
+    let _cd = change_dir(dir);
+    if (je != ok) { slog(dir, "login check on " + w.name + ": " + je.msg); return lc; }
+    lc.worker = w.name;
+    lc.job = j;
+    lc.running = true;
+    lc.last = w.name;
+    return lc;
+}
+
+fn login_check_end(db: Db, dir: str, lc_in: LoginCheck) -> LoginCheck {
+    let mut lc = lc_in;
+    let (j, code) = job_finish(lc.job);
+    lc.job = job_none();
+    lc.running = false;
+    if (code == 0 && str_contains(j.out, "Authentication verified")) {
+        let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'ready' WHERE name = ? AND state = 'needs-login'");
+        if (pe == ok) {
+            let _b = bind_text(st, 1, lc.worker);
+            let (_rc, _se) = step(st);
+            let _f = finalize(st);
+            if (db_changes(db) > 0) { slog(dir, "worker " + lc.worker + " is logged in to Command Code: ready"); }
+        }
+    }
+    return lc;
+}
+
 // Paused workers whose time is up are ready again.
 fn unpause(db: Db, dir: str) {
     let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'ready' WHERE state = 'paused' AND paused_until <= ?");
@@ -470,11 +554,14 @@ fn cmd_serve(args: list str) -> int {
     let mut verifies = list Verify;
     let pending = unverified(db);
     for (k in 0..len(pending)) { verifies = begin_verify(db, dir, verifies, pending[k]); }
+    let mut lc = login_check_none();
     let mut stop = 0;
     while (stop == 0) {
         unpause(db, dir);
         active = handle_removals(db, dir, active);
+        active = handle_cancels(db, dir, active);
         active = assign(db, dir, active);
+        if (!lc.running && unix_ms() >= lc.next_at) { lc = login_check_start(db, dir, lc); }
         let mut fds = list int;
         for (k in 0..len(active)) {
             push(fds, active[k].h.out_fd);
@@ -483,6 +570,13 @@ fn cmd_serve(args: list str) -> int {
         for (k in 0..len(verifies)) {
             push(fds, verifies[k].job.out_fd);
             push(fds, verifies[k].job.err_fd);
+        }
+        // the login check's pipes come last; verifies grows below, so keep
+        // where they are now
+        let login_at = len(fds);
+        if (lc.running) {
+            push(fds, lc.job.out_fd);
+            push(fds, lc.job.err_fd);
         }
         let mut rev = list int;
         let mut pe = ok;
@@ -529,12 +623,17 @@ fn cmd_serve(args: list str) -> int {
                 push(vstill, v);
             }
         }
+        if (lc.running) {
+            if (len(rev) > login_at + 1 && pe == ok) { lc.job = job_step(lc.job, rev[login_at], rev[login_at + 1]); }
+            if (!job_open(lc.job) || job_late(lc.job)) { lc = login_check_end(db, dir, lc); }
+        }
         active = still;
         verifies = vstill;
         let (sig, se) = signal_take(held);
         if (se == ok) { stop = sig; }
     }
     stop_verifies(verifies);
+    if (lc.running) { let _k = job_stop(lc.job, 9); let (_j, _c) = job_finish(lc.job); }
     slog(dir, "stopping on signal " + str(stop) + " with " + str(len(active)) + " task(s) running");
     stop_all(db, dir, active);
     service_release(db);
@@ -566,7 +665,7 @@ fn self_path() -> str {
 
 fn pass_env() -> list str {
     let mut e = list str;
-    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS"];
+    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS"];
     for (i in 0..len(names)) {
         let (v, has) = env(names[i]);
         if (has) { push(e, names[i] + "=" + v); }

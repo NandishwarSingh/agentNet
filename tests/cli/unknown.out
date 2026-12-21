@@ -6,7 +6,7 @@ usage: agentNet <command> [arguments]
   add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                         add a worker (and log it in), or adopt a sandbox
   rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
-  ls                    workers and what they are doing
+  ls                    workers, their state, test ports, model and sandbox
   run <name> "<prompt>" [--max-turns N] [--timeout S]
                         run one prompt on a worker now and show the result
   exec <name> [--] <command> [args...]

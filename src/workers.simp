@@ -300,9 +300,11 @@ fn cmd_add(args: list str) -> int {
     if (adopt != "") { return 0; }
     if (no_login) {
         print("log it in later with: agentNet exec " + name + " command-code login");
+        print("the service marks it ready within a few seconds of the login");
         return 0;
     }
     print("logging " + name + " in to Command Code (this happens once per worker)...");
+    print("once you're logged in, the service marks " + name + " ready within a few seconds (agentNet up if it isn't running)");
     let mut lcmd = list str;
     push(lcmd, "command-code");
     push(lcmd, "login");
@@ -393,15 +395,23 @@ fn cmd_ls(args: list str) -> int {
         print("no workers yet: agentNet add <name>, or --adopt an existing sandbox");
         return 0;
     }
-    print(pad("NAME", 14) + pad("STATE", 13) + pad("PORTS", 13) + pad("MODEL", 34) + "SANDBOX");
+    // the model column is as wide as its longest entry, so a long model and
+    // effort never run into the sandbox path
+    let mut models = list str;
+    let mut mw = len("MODEL");
+    for (i in 0..len(ws)) {
+        let mut model = ws[i].model;
+        if (model == "") { model = "default"; }
+        if (ws[i].effort != "") { model = model + " (" + ws[i].effort + ")"; }
+        push(models, model);
+        if (len(model) > mw) { mw = len(model); }
+    }
+    print(pad("NAME", 14) + pad("STATE", 13) + pad("PORTS", 13) + pad("MODEL", mw + 2) + "SANDBOX");
     for (i in 0..len(ws)) {
         let w = ws[i];
-        let mut model = w.model;
-        if (model == "") { model = "default"; }
-        if (w.effort != "") { model = model + " (" + w.effort + ")"; }
         let mut sb = w.sandbox;
         if (w.adopted) { sb = sb + " (adopted)"; }
-        print(pad(w.name, 14) + pad(w.state, 13) + pad(str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1), 13) + pad(model, 34) + sb);
+        print(pad(w.name, 14) + pad(w.state, 13) + pad(str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1), 13) + pad(models[i], mw + 2) + sb);
     }
     return 0;
 }

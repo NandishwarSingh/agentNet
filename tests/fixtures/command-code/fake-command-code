@@ -2,6 +2,12 @@
 # A stand-in for command-code -p ... --output-format json. It replays
 # recordings of the real thing, chosen by the first word of the prompt,
 # and keeps its arguments in $HOME/last-args so a test can check them.
+# command-code status: logged in once $HOME/logged-in exists (before
+# last-args, so the service's login checks don't overwrite it)
+if [ "$1" = status ]; then
+    if [ -f "$HOME/logged-in" ]; then echo "Authentication verified"; exit 0; fi
+    echo "Not authenticated. Run command-code login." >&2; exit 1
+fi
 printf '%s\n' "$@" > "$HOME/last-args"
 f="$HOME/fixtures"
 prompt="$2"
