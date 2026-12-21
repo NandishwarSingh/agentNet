@@ -5,6 +5,11 @@
 printf '%s\n' "$@" > "$HOME/last-args"
 f="$HOME/fixtures"
 prompt="$2"
+# a task prompt from the service names the recording as fake:<name>;
+# a prompt given to agentNet run starts with the name
+case "$prompt" in
+    *fake:*) prompt=$(printf '%s' "$prompt" | sed -n 's/.*fake:\([a-z]*\).*/\1/p' | head -1) ;;
+esac
 case "$prompt" in
     simple*) cat "$f/simple.ndjson" ;;
     slow*) echo "start $(date +%s)" >> "$HOME/runs.log"; sleep 1; cat "$f/simple.ndjson"; echo "end $(date +%s)" >> "$HOME/runs.log" ;;
@@ -26,5 +31,11 @@ case "$prompt" in
                 printf '%s' "$head"; sleep 0.02; printf '%s\n' "$tail"
             done < "$f/simple.ndjson" ;;
     noresult*) echo '{"type":"event","event":{"type":"turn_start"}}' ;;
+    edit*) echo "changed by the worker" >> README.md
+           echo "a new file" > added.txt
+           pwd > "$HOME/last-cwd"
+           cat "$f/simple.ndjson" ;;
+    readsrc*) cat "$(cat "$HOME/source-path")/README.md" > "$HOME/read-source.out" 2>&1 && echo read > "$HOME/read-source.result" || echo denied > "$HOME/read-source.result"
+              cat "$f/simple.ndjson" ;;
     *) echo "fake command-code: no recording for: $prompt" >&2; exit 2 ;;
 esac

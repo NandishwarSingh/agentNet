@@ -1,0 +1,77 @@
+// A fresh workspace per task: a clone of the task's repo at its base
+// commit, inside the worker's home, and the worker's changes collected as
+// a diff against that base.
+//
+// Every git command on a workspace runs inside the worker's sandbox. The
+// worker controls its home, so from outside a symlink there could redirect
+// a write, and a git config it planted (core.fsmonitor, say) would run
+// commands as the user. Cloning is the one command that may read the
+// source repo, and only for that command.
+
+import "../.toolchain/simple/lib/strings.simp";
+import "tasks.simp";
+import "workers.simp";
+
+fn ws_repo(home: str, id: int) -> str {
+    return home + "/agentnet/tasks/" + str(id) + "/repo";
+}
+
+// Clone t.repo at t.base into the worker's workspace for task t.
+fn ws_prepare(w: Worker, t: Task) -> (str, error) {
+    let ws = ws_repo(w.sandbox, t.id);
+    let mut cmd = list str;
+    push(cmd, "/bin/sh");
+    push(cmd, "-c");
+    push(cmd, "set -e; rm -rf \"$1\"; mkdir -p \"$(dirname \"$1\")\"; " +
+        "git clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"; cd \"$1\"; " +
+        "git -c advice.detachedHead=false checkout --quiet --detach \"$3\"; git remote remove origin");
+    push(cmd, "sh");
+    push(cmd, ws);
+    push(cmd, t.repo);
+    push(cmd, t.base);
+    let mut reads = list str;
+    push(reads, t.repo);
+    let (_out, err, code, e) = box_run_reading(w.sandbox, w.port_lo, w.name, reads, cmd, 600000);
+    if (e != ok) { return "", e; }
+    if (code != 0) { return "", fail("couldn't make the workspace (git exited " + str(code) + "): " + str_trim(err)); }
+    return ws, ok;
+}
+
+// Everything the worker changed in task t's workspace, new files included,
+// as a binary-safe diff against the base.
+fn ws_diff(w: Worker, t: Task) -> (str, error) {
+    let mut cmd = list str;
+    push(cmd, "/bin/sh");
+    push(cmd, "-c");
+    push(cmd, "cd \"$1\" && git add -A && git -c core.quotepath=off diff --cached --binary \"$2\"");
+    push(cmd, "sh");
+    push(cmd, ws_repo(w.sandbox, t.id));
+    push(cmd, t.base);
+    let (out, err, code, e) = box_run_reading(w.sandbox, w.port_lo, w.name, list str, cmd, 120000);
+    if (e != ok) { return "", e; }
+    if (code != 0) { return "", fail("couldn't collect the changes (exit " + str(code) + "): " + str_trim(err)); }
+    return out, ok;
+}
+
+// How many files a diff touches.
+fn diff_files(diff: str) -> int {
+    let (lines, _se) = str_split(diff, "\n");
+    let mut n = 0;
+    for (i in 0..len(lines)) {
+        if (str_starts_with(lines[i], "diff --git ")) { n = n + 1; }
+    }
+    return n;
+}
+
+// What the worker is told: where it is, what to do, and how its work is
+// collected.
+fn task_prompt(t: Task, ws: str) -> str {
+    let mut p = "You are working in a git repository at " + ws + ", checked out at commit " + t.base + ".\n" +
+        "Do the task below by changing files in this repository only.\n" +
+        "Don't commit, push, or change git settings: your changes are collected as a diff when you finish.\n";
+    if (t.test_cmd != "") {
+        p = p + "Your work will be checked by running this command at the repository's root: " + t.test_cmd + "\n";
+    }
+    p = p + "When you're done, reply with a short summary of what you changed and anything you couldn't do.\n\nTask:\n" + t.instructions;
+    return p;
+}

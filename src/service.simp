@@ -22,6 +22,7 @@ import "paths.simp";
 import "tasks.simp";
 import "workers.simp";
 import "runner.simp";
+import "workspace.simp";
 
 extern fn getpid() -> i32;
 
@@ -93,13 +94,32 @@ struct Active {
     worker: str,
     task_id: int,
     h: RunHandle,
+    w: Worker,
+    t: Task,
 }
 
-// What a finished run means for its task.
+// What a finished run means for its task: its changes are collected as a
+// diff (even after a failure, so partial work isn't lost), then the task
+// moves to done or failed.
 fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
     let mut cols = list str;
     push(cols, "session");
     push(cols, r.session);
+    let (diff, de) = ws_diff(a.w, a.t);
+    let mut diff_note = "";
+    if (de != ok) {
+        diff_note = "; changes not collected: " + de.msg;
+    } else {
+        let dpath = dir + "/tasks/" + str(a.task_id) + "/changes.diff";
+        let we = write_file(dpath, diff);
+        if (we != ok) {
+            diff_note = "; couldn't save the diff: " + we.msg;
+        } else {
+            push(cols, "diff_path");
+            push(cols, dpath);
+            diff_note = "; " + str(diff_files(diff)) + " file(s) changed";
+        }
+    }
     let mut to = "done";
     let mut text = r.final_text;
     if (r.outcome != "done") {
@@ -111,7 +131,7 @@ fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
     push(cols, "result");
     push(cols, text);
     let detail = r.outcome + ", " + str(r.turns) + " turns, " + str(r.tool_calls) + " tool calls, " +
-        str(r.tokens_in) + " tokens in, " + str(r.tokens_out) + " out, command-code " + r.cc_version;
+        str(r.tokens_in) + " tokens in, " + str(r.tokens_out) + " out, command-code " + r.cc_version + diff_note;
     let me = task_move_set(db, a.task_id, "running", to, cols, detail);
     if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't record the end: " + me.msg); return; }
     slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + to + " (" + detail + ")");
@@ -133,11 +153,21 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         if (!got) { continue; }
         let tdir = dir + "/tasks/" + str(t.id);
         let _m = mkdir_p(tdir);
+        let (ws, pe) = ws_prepare(w, t);
+        if (pe != ok) {
+            let mut cols = list str;
+            push(cols, "result");
+            push(cols, pe.msg);
+            let _f = task_move_set(db, t.id, "running", "failed", cols, pe.msg);
+            slog(dir, "task " + str(t.id) + " on " + w.name + ": " + pe.msg);
+            continue;
+        }
         let mut o = run_opts();
         o.model = w.model;
         o.effort = w.effort;
         o.log_path = tdir + "/events.ndjson";
-        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, t.instructions, o);
+        o.dir = ws;
+        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, task_prompt(t, ws), o);
         if (se != ok) {
             let mut cols = list str;
             push(cols, "result");
@@ -146,7 +176,7 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
             slog(dir, "task " + str(t.id) + " on " + w.name + ": couldn't start: " + se.msg);
             continue;
         }
-        push(active, Active { worker: w.name, task_id: t.id, h: h });
+        push(active, Active { worker: w.name, task_id: t.id, h: h, w: w, t: t });
         slog(dir, "task " + str(t.id) + " started on " + w.name);
     }
     return active;

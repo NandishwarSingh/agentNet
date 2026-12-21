@@ -139,27 +139,29 @@ fn outside_command_code() -> (list int, error) {
     return pids, ok;
 }
 
-// Run `cmd` in a worker's sandbox and collect its output (stdout and
-// stderr) and exit code, giving up after `limit_ms`: the whole process
-// group is killed then.
-fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> (str, int, error) {
-    let (sargs, ae) = box_args(home, port_lo, cmd);
-    if (ae != ok) { return "", -1, ae; }
+// Run `cmd` in a worker's sandbox and collect its stdout, its stderr and
+// its exit code, giving up after `limit_ms`: the whole process group is
+// killed then. `extra_read` folders are readable for this command only.
+fn box_run_reading(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (str, str, int, error) {
+    let (sargs, ae) = box_args_reading(home, port_lo, extra_read, cmd);
+    if (ae != ok) { return "", "", -1, ae; }
     let mut o = proc_opts();
     o.stderr_pipe = true;
     o.new_group = true;
     // start from the worker's home: the sandbox can't read where we are
     let cde = change_dir(home);
-    if (cde != ok) { return "", -1, cde; }
+    if (cde != ok) { return "", "", -1, cde; }
     let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), o);
-    if (se != ok) { return "", -1, se; }
+    if (se != ok) { return "", "", -1, se; }
     let _a = fd_close(p.stdin);
     let _b = fd_close(p.cdp_in);
     let _c = fd_close(p.cdp_out);
     let mut fds = list int;
     push(fds, p.stdout);
     push(fds, p.stderr);
-    let mut out = "";
+    let mut outs = list str;
+    push(outs, "");
+    push(outs, "");
     let mut open = 2;
     let deadline = now_ms() + limit_ms;
     let mut timed_out = false;
@@ -176,7 +178,7 @@ fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> 
                     fds[i] = -1;
                     open = open - 1;
                 } else {
-                    out = out + chunk;
+                    outs[i] = outs[i] + chunk;
                 }
             }
         }
@@ -184,9 +186,14 @@ fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> 
     if (timed_out) { let _k = proc_kill_group(p.pid, 9); }
     for (i in 0..2) { if (fds[i] >= 0) { let _y = fd_close(fds[i]); } }
     let (code, we) = proc_wait(p.pid);
-    if (timed_out) { return out, -1, fail("timed out after " + str(limit_ms / 1000) + " s: " + str_join(cmd, " ")); }
-    if (we != ok) { return out, -1, we; }
-    return out, code, ok;
+    if (timed_out) { return outs[0], outs[1], -1, fail("timed out after " + str(limit_ms / 1000) + " s: " + str_join(cmd, " ")); }
+    if (we != ok) { return outs[0], outs[1], -1, we; }
+    return outs[0], outs[1], code, ok;
+}
+
+fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> (str, int, error) {
+    let (out, err, code, e) = box_run_reading(home, port_lo, name, list str, cmd, limit_ms);
+    return out + err, code, e;
 }
 
 // Is Command Code logged in inside this sandbox?

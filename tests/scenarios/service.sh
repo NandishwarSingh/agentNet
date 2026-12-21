@@ -25,8 +25,8 @@ for w in w1 w2 w3; do
 done
 db "UPDATE workers SET state = 'ready' WHERE name IN ('w1', 'w2')"   # w3 stays needs-login
 at=@; git init -q "$tmp/repo"; git -C "$tmp/repo" -c user.name=t -c user.email="t${at}example.invalid" commit -q --allow-empty -m one
-for i in 1 2 3; do "$bin" task "slow task $i" --repo "$tmp/repo" > /dev/null; done
-"$bin" task "simple for w3 only" --repo "$tmp/repo" --worker w3 > /dev/null
+for i in 1 2 3; do "$bin" task "fake:slow task $i" --repo "$tmp/repo" > /dev/null; done
+"$bin" task "fake:simple for w3 only" --repo "$tmp/repo" --worker w3 > /dev/null
 
 out=$("$bin" up) && echo "$out" | grep -q 'agentNet is running (pid' && ok "up starts it" || no "up starts it"
 pid=$(db "SELECT pid FROM service")
@@ -42,7 +42,7 @@ done
 db "SELECT result FROM tasks WHERE id = 1" | grep -q 'hello from cc-c' && ok "the result is recorded" || no "result"
 [ -s "$AGENTNET_HOME/tasks/1/events.ndjson" ] && ok "each task's event stream is kept" || no "event stream"
 
-"$bin" task "hang forever" --repo "$tmp/repo" > /dev/null
+"$bin" task "fake:hang forever" --repo "$tmp/repo" > /dev/null
 hang=$(db "SELECT max(id) FROM tasks")
 wait_for 10 '[ "$(state $hang)" = running ]' && ok "a long task is running" || no "hang running"
 "$bin" down | grep -q "stopped agentNet (pid $pid)" && ok "down stops it" || no "down"

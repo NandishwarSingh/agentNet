@@ -65,8 +65,31 @@ fn policy_safe_path(path: str) -> bool {
 // test ports start at port_lo: the profiles, a lookup-only rule for each
 // folder above the home, and the worker's ports.
 fn box_policy(home: str, port_lo: int) -> (str, error) {
+    let (p, e) = box_policy_reading(home, port_lo, list str);
+    return p, e;
+}
+
+// box_policy plus read-only access to `extra_read` folders (real paths),
+// for one command such as cloning a repo into the worker's home.
+fn box_policy_reading(home: str, port_lo: int, extra_read: list str) -> (str, error) {
     if (!policy_safe_path(home)) {
         return "", fail("sandbox home path can't be used in a policy: " + home);
+    }
+    let mut reads = "";
+    for (k in 0..len(extra_read)) {
+        if (!policy_safe_path(extra_read[k])) {
+            return "", fail("path can't be used in a policy: " + extra_read[k]);
+        }
+        if (k == 0) { reads = "\n; Read-only for this command.\n"; }
+        reads = reads + "(allow file-read* (subpath \"" + extra_read[k] + "\"))\n";
+        // and the folders above it, by name only
+        let mut j = 1;
+        while (j < len(extra_read[k])) {
+            if (extra_read[k][j] == '/') {
+                reads = reads + "(allow file-read-metadata (literal \"" + substr(extra_read[k], 0, j) + "\"))\n";
+            }
+            j = j + 1;
+        }
     }
     let mut lookups = "\n; The folders above this worker's home, by name only.\n";
     let mut i = 1;
@@ -80,7 +103,7 @@ fn box_policy(home: str, port_lo: int) -> (str, error) {
     for (p in port_lo..port_lo + port_block_size()) {
         ports = ports + "(allow network-outbound (remote ip \"localhost:" + str(p) + "\"))\n";
     }
-    return profile_worker() + lookups + profile_network() + ports, ok;
+    return profile_worker() + lookups + reads + profile_network() + ports, ok;
 }
 
 // The environment a worker's commands get: nothing inherited except a few
@@ -108,8 +131,14 @@ fn box_env(name: str, home: str, port_lo: int) -> list str {
 // sandbox-exec's arguments to run `cmd` in the worker's sandbox, starting
 // in its home. `home` must already be a real path.
 fn box_args(home: str, port_lo: int, cmd: list str) -> (list str, error) {
+    let (a, e) = box_args_reading(home, port_lo, list str, cmd);
+    return a, e;
+}
+
+// box_args with read-only access to `extra_read` folders.
+fn box_args_reading(home: str, port_lo: int, extra_read: list str, cmd: list str) -> (list str, error) {
     let mut a = list str;
-    let (policy, pe) = box_policy(home, port_lo);
+    let (policy, pe) = box_policy_reading(home, port_lo, extra_read);
     if (pe != ok) { return a, pe; }
     push(a, "-p");
     push(a, policy);
