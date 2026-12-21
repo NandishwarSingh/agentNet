@@ -2,6 +2,7 @@
 
 import "cli.simp";
 import "workers.simp";
+import "task_cmds.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -22,6 +23,9 @@ fn main() -> int {
     if (cmd == "add") { return cmd_add(args); }
     if (cmd == "exec") { return cmd_exec(args); }
     if (cmd == "run") { return cmd_run(args); }
+    if (cmd == "task") { return cmd_task(args); }
+    if (cmd == "tasks") { return cmd_tasks(args); }
+    if (cmd == "cancel") { return cmd_cancel(args); }
     if (cmd == "rm") { return cmd_rm(args); }
     if (cmd == "ls") { return cmd_ls(args); }
     if (cmd == "status") { return not_built(cmd, "D2"); }

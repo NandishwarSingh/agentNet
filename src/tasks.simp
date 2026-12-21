@@ -1,0 +1,223 @@
+// Tasks and their queue, kept in SQLite so they survive a restart.
+//
+// States: queued, running, done, failed, needs-input, cancelled.
+//   queued      -> running (a worker claims it) or cancelled
+//   running     -> done, failed, needs-input, cancelled, or queued (requeued
+//                  when its worker goes away)
+//   needs-input -> queued (answered) or cancelled
+//   failed      -> queued (tried again)
+//   done, cancelled: final
+// Every move is a compare-and-set (UPDATE ... WHERE state = <from>), so two
+// parts of agentNet can never both move one task, and each move adds an
+// event.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/time.simp";
+
+struct Task {
+    id: int,
+    repo: str,
+    base: str,
+    instructions: str,
+    test_cmd: str,
+    want_worker: str,
+    worker: str,
+    state: str,
+    session: str,
+    result: str,
+    diff_path: str,
+    verify: str,
+    created_at: int,
+    started_at: int,
+    finished_at: int,
+}
+
+fn task_none() -> Task {
+    return Task { id: 0, repo: "", base: "", instructions: "", test_cmd: "", want_worker: "", worker: "",
+        state: "", session: "", result: "", diff_path: "", verify: "", created_at: 0, started_at: 0, finished_at: 0 };
+}
+
+fn task_cols() -> str {
+    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at";
+}
+
+fn task_row(st: Stmt) -> Task {
+    return Task {
+        id: column_int(st, 0), repo: column_text(st, 1), base: column_text(st, 2), instructions: column_text(st, 3),
+        test_cmd: column_text(st, 4), want_worker: column_text(st, 5), worker: column_text(st, 6), state: column_text(st, 7),
+        session: column_text(st, 8), result: column_text(st, 9), diff_path: column_text(st, 10), verify: column_text(st, 11),
+        created_at: column_int(st, 12), started_at: column_int(st, 13), finished_at: column_int(st, 14),
+    };
+}
+
+fn task_can_move(from: str, to: str) -> bool {
+    if (from == "queued") { return to == "running" || to == "cancelled"; }
+    if (from == "running") { return to == "done" || to == "failed" || to == "needs-input" || to == "cancelled" || to == "queued"; }
+    if (from == "needs-input") { return to == "queued" || to == "cancelled"; }
+    if (from == "failed") { return to == "queued"; }
+    return false;
+}
+
+fn event_add(db: Db, kind: str, task_id: int, worker: str, detail: str) -> error {
+    let (st, pe) = db_prepare(db, "INSERT INTO events (at, kind, task_id, worker, detail) VALUES (?, ?, ?, ?, ?)");
+    if (pe != ok) { return pe; }
+    let _1 = bind_int(st, 1, unix_ms());
+    let _2 = bind_text(st, 2, kind);
+    let _3 = bind_int(st, 3, task_id);
+    let _4 = bind_text(st, 4, worker);
+    let _5 = bind_text(st, 5, detail);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    return se;
+}
+
+fn task_create(db: Db, t: Task) -> (int, error) {
+    if (len(t.repo) == 0 || len(t.base) == 0 || len(t.instructions) == 0) {
+        return 0, fail("a task needs a repo, a base commit and instructions");
+    }
+    let be = db_exec(db, "BEGIN IMMEDIATE");
+    if (be != ok) { return 0, be; }
+    let (st, pe) = db_prepare(db, "INSERT INTO tasks (repo, base, instructions, test_cmd, want_worker, state, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)");
+    if (pe != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, pe; }
+    let _1 = bind_text(st, 1, t.repo);
+    let _2 = bind_text(st, 2, t.base);
+    let _3 = bind_text(st, 3, t.instructions);
+    let _4 = bind_text(st, 4, t.test_cmd);
+    let _5 = bind_text(st, 5, t.want_worker);
+    let _6 = bind_int(st, 6, unix_ms());
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, se; }
+    let id = db_last_insert_rowid(db);
+    let ee = event_add(db, "queued", id, t.want_worker, "");
+    if (ee != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, ee; }
+    let ce = db_exec(db, "COMMIT");
+    if (ce != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, ce; }
+    return id, ok;
+}
+
+fn task_get(db: Db, id: int) -> (Task, bool, error) {
+    let (st, pe) = db_prepare(db, "SELECT " + task_cols() + " FROM tasks WHERE id = ?");
+    if (pe != ok) { return task_none(), false, pe; }
+    let _b = bind_int(st, 1, id);
+    let (rc, se) = step(st);
+    let mut t = task_none();
+    let found = se == ok && rc == sqlite_step_row();
+    if (found) { t = task_row(st); }
+    let _f = finalize(st);
+    if (se != ok) { return t, false, se; }
+    return t, found, ok;
+}
+
+// Tasks in one state, or every task when `state` is "", oldest first.
+fn task_list(db: Db, state: str) -> (list Task, error) {
+    let mut out = list Task;
+    let mut sql = "SELECT " + task_cols() + " FROM tasks ORDER BY id";
+    if (state != "") { sql = "SELECT " + task_cols() + " FROM tasks WHERE state = ? ORDER BY id"; }
+    let (st, pe) = db_prepare(db, sql);
+    if (pe != ok) { return out, pe; }
+    if (state != "") { let _b = bind_text(st, 1, state); }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok) { let _f = finalize(st); return out, se; }
+        if (rc != sqlite_step_row()) { break; }
+        push(out, task_row(st));
+    }
+    let _f = finalize(st);
+    return out, ok;
+}
+
+// Move task `id` from `from` to `to`, setting the given text columns (pairs
+// of name and value) at the same time. Fails if the move isn't allowed or
+// the task wasn't in `from` any more.
+fn task_move_set(db: Db, id: int, from: str, to: str, cols: list str, detail: str) -> error {
+    if (!task_can_move(from, to)) { return fail("task " + str(id) + ": can't go from " + from + " to " + to); }
+    let mut sets = "state = ?";
+    let mut i = 0;
+    while (i + 1 < len(cols)) {
+        let c = cols[i];
+        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify") {
+            return fail("task_move_set: not a settable column: " + c);
+        }
+        sets = sets + ", " + c + " = ?";
+        i = i + 2;
+    }
+    if (to == "running") { sets = sets + ", started_at = ?"; }
+    if (to == "done" || to == "failed" || to == "cancelled") { sets = sets + ", finished_at = ?"; }
+    if (to == "queued") { sets = sets + ", worker = '', started_at = 0"; }
+    let be = db_exec(db, "BEGIN IMMEDIATE");
+    if (be != ok) { return be; }
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET " + sets + " WHERE id = ? AND state = ?");
+    if (pe != ok) { let _r = db_exec(db, "ROLLBACK"); return pe; }
+    let mut n = 1;
+    let _s = bind_text(st, n, to);
+    n = n + 1;
+    i = 0;
+    while (i + 1 < len(cols)) {
+        let _v = bind_text(st, n, cols[i + 1]);
+        n = n + 1;
+        i = i + 2;
+    }
+    if (to == "running" || to == "done" || to == "failed" || to == "cancelled") {
+        let _t = bind_int(st, n, unix_ms());
+        n = n + 1;
+    }
+    let _id = bind_int(st, n, id);
+    let _fr = bind_text(st, n + 1, from);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { let _r = db_exec(db, "ROLLBACK"); return se; }
+    if (db_changes(db) != 1) {
+        let _r = db_exec(db, "ROLLBACK");
+        return fail("task " + str(id) + " isn't " + from + " any more");
+    }
+    let (t, _found, _ge) = task_get(db, id);
+    let ee = event_add(db, to, id, t.worker, detail);
+    if (ee != ok) { let _r = db_exec(db, "ROLLBACK"); return ee; }
+    let ce = db_exec(db, "COMMIT");
+    if (ce != ok) { let _r = db_exec(db, "ROLLBACK"); return ce; }
+    return ok;
+}
+
+fn task_move(db: Db, id: int, from: str, to: str, detail: str) -> error {
+    return task_move_set(db, id, from, to, list str, detail);
+}
+
+// The oldest queued task this worker may take (one for it by name, or for
+// any worker), moved to running for it. got = false when there's none. If
+// another claimer takes the same task first, it looks again.
+fn task_claim(db: Db, worker: str) -> (Task, bool, error) {
+    for (attempt in 0..5) {
+        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'queued' AND (want_worker = '' OR want_worker = ?) ORDER BY id LIMIT 1");
+        if (pe != ok) { return task_none(), false, pe; }
+        let _b = bind_text(st, 1, worker);
+        let (rc, se) = step(st);
+        let mut id = 0;
+        if (se == ok && rc == sqlite_step_row()) { id = column_int(st, 0); }
+        let _f = finalize(st);
+        if (se != ok) { return task_none(), false, se; }
+        if (id == 0) { return task_none(), false, ok; }
+        let mut cols = list str;
+        push(cols, "worker");
+        push(cols, worker);
+        let me = task_move_set(db, id, "queued", "running", cols, "");
+        if (me == ok) {
+            let (t, found, ge) = task_get(db, id);
+            return t, found, ge;
+        }
+    }
+    return task_none(), false, fail("couldn't claim a task after 5 tries");
+}
+
+// After a restart: tasks still marked running have no worker process any
+// more, so they go back to the queue. Returns how many.
+fn task_recover(db: Db) -> (int, error) {
+    let (ts, le) = task_list(db, "running");
+    if (le != ok) { return 0, le; }
+    let mut n = 0;
+    for (i in 0..len(ts)) {
+        let me = task_move(db, ts[i].id, "running", "queued", "requeued after a restart");
+        if (me == ok) { n = n + 1; }
+    }
+    return n, ok;
+}

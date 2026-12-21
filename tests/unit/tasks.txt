@@ -1,0 +1,20 @@
+a task without repo, base or instructions is refused: true
+created 1, 2, 3: queued queued queued
+w1 claims: task 1 (first, anyone) now running on w1
+w1 claims: task 3 (third, anyone) now running on w1
+w1 claims: nothing
+w2 claims: task 2 (second, only w2) now running on w2
+running -> done: true
+done -> running refused: true
+wrong from-state refused: true
+running -> needs-input: true
+needs-input -> queued: true
+t3 back in the queue, worker cleared: task 3 (third, anyone) now running on w9
+running -> failed with fields: true
+t3 keeps session sess-1 and result [it failed], finished_at set true
+setting a column that isn't allowed is refused: true
+events for t1: queued, running, done
+events for t3: queued, running, needs-input, queued, running, failed
+after reopening: t1 done, t2 running, t3 failed
+requeued after a restart: 1, ok true, t2 now queued
+cancel a queued task: true, then nothing to claim: nothing

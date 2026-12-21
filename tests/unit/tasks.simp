@@ -1,0 +1,99 @@
+// Tasks: claiming in order and by worker, allowed and refused moves,
+// events, surviving a restart, and requeuing after one.
+import "../../src/tasks.simp";
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+
+fn mk(db: Db, what: str, want: str) -> int {
+    let mut t = task_none();
+    t.repo = "/repo";
+    t.base = "abc123";
+    t.instructions = what;
+    t.test_cmd = "make test";
+    t.want_worker = want;
+    let (id, e) = task_create(db, t);
+    if (e != ok) { print("create failed: " + e.msg); }
+    return id;
+}
+
+fn claim(db: Db, worker: str) -> str {
+    let (t, got, e) = task_claim(db, worker);
+    if (e != ok) { return "error " + e.msg; }
+    if (!got) { return "nothing"; }
+    return "task " + str(t.id) + " (" + t.instructions + ") now " + t.state + " on " + t.worker;
+}
+
+fn state_of(db: Db, id: int) -> str {
+    let (t, found, _e) = task_get(db, id);
+    if (!found) { return "missing"; }
+    return t.state;
+}
+
+fn events_of(db: Db, id: int) -> str {
+    let (st, _pe) = db_prepare(db, "SELECT kind FROM events WHERE task_id = ? ORDER BY id");
+    let _b = bind_int(st, 1, id);
+    let mut out = "";
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        if (len(out) > 0) { out = out + ", "; }
+        out = out + column_text(st, 0);
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn main() -> int {
+    let (tmp, _te) = make_temp_dir("agentnet-tasks-");
+    let path = db_path(tmp);
+    let (db, oe) = db_open_state(path);
+    if (oe != ok) { print("FAIL open: " + oe.msg); return 1; }
+
+    let (_x, empty_err) = task_create(db, task_none());
+    print("a task without repo, base or instructions is refused: " + str(empty_err != ok));
+    let t1 = mk(db, "first, anyone", "");
+    let t2 = mk(db, "second, only w2", "w2");
+    let t3 = mk(db, "third, anyone", "");
+    print("created " + str(t1) + ", " + str(t2) + ", " + str(t3) + ": " + state_of(db, t1) + " " + state_of(db, t2) + " " + state_of(db, t3));
+
+    print("w1 claims: " + claim(db, "w1"));
+    print("w1 claims: " + claim(db, "w1"));
+    print("w1 claims: " + claim(db, "w1"));
+    print("w2 claims: " + claim(db, "w2"));
+
+    print("running -> done: " + str(task_move(db, t1, "running", "done", "") == ok));
+    print("done -> running refused: " + str(task_move(db, t1, "done", "running", "") != ok));
+    print("wrong from-state refused: " + str(task_move(db, t3, "queued", "running", "") != ok));
+    print("running -> needs-input: " + str(task_move(db, t3, "running", "needs-input", "which file?") == ok));
+    print("needs-input -> queued: " + str(task_move(db, t3, "needs-input", "queued", "answered") == ok));
+    print("t3 back in the queue, worker cleared: " + claim(db, "w9"));
+    let mut cols = list str;
+    push(cols, "session");
+    push(cols, "sess-1");
+    push(cols, "result");
+    push(cols, "it failed");
+    print("running -> failed with fields: " + str(task_move_set(db, t3, "running", "failed", cols, "") == ok));
+    let (f3, _f3, _e3) = task_get(db, t3);
+    print("t3 keeps session " + f3.session + " and result [" + f3.result + "], finished_at set " + str(f3.finished_at > 0));
+    let mut bad = list str;
+    push(bad, "state");
+    push(bad, "done");
+    print("setting a column that isn't allowed is refused: " + str(task_move_set(db, t2, "running", "done", bad, "") != ok));
+    print("events for t1: " + events_of(db, t1));
+    print("events for t3: " + events_of(db, t3));
+    let _c1 = db_close(db);
+
+    // A restart: a new connection sees the same state, and a task left
+    // running goes back to the queue.
+    let (db2, oe2) = db_open_state(path);
+    print("after reopening: t1 " + state_of(db2, t1) + ", t2 " + state_of(db2, t2) + ", t3 " + state_of(db2, t3));
+    let (n, re) = task_recover(db2);
+    print("requeued after a restart: " + str(n) + ", ok " + str(re == ok) + ", t2 now " + state_of(db2, t2));
+    print("cancel a queued task: " + str(task_move(db2, t2, "queued", "cancelled", "") == ok) + ", then nothing to claim: " + claim(db2, "w2"));
+    let _c2 = db_close(db2);
+    let _r = remove_tree(tmp);
+    return 0;
+}

@@ -1,0 +1,115 @@
+// The task commands: task (queue one), tasks (list), cancel.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "cli.simp";
+import "tasks.simp";
+import "workers.simp";
+
+// The full commit id `rev` names in the git repo at `repo`.
+fn git_commit(repo: str, rev: str) -> (str, error) {
+    let mut a = list str;
+    push(a, "-C");
+    push(a, repo);
+    push(a, "rev-parse");
+    push(a, "--verify");
+    push(a, "--quiet");
+    push(a, rev + "^{commit}");
+    let (out, code, e) = proc_run("git", a, list str);
+    if (e != ok) { return "", e; }
+    if (code != 0) { return "", fail("no commit " + rev + " in " + repo); }
+    return str_trim(out), ok;
+}
+
+fn one_line(s: str, max: int) -> str {
+    let mut out = str_replace(str_replace(s, "\n", " "), "\t", " ");
+    if (len(out) > max) { out = substr(out, 0, max - 3) + "..."; }
+    return out;
+}
+
+// agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>]
+fn cmd_task(args: list str) -> int {
+    let mut t = task_none();
+    let mut repo = "";
+    let mut base = "HEAD";
+    let mut i = 0;
+    while (i < len(args)) {
+        let a = args[i];
+        if (a == "--repo" || a == "--base" || a == "--test" || a == "--worker") {
+            if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
+            if (a == "--repo") { repo = args[i + 1]; }
+            if (a == "--base") { base = args[i + 1]; }
+            if (a == "--test") { t.test_cmd = args[i + 1]; }
+            if (a == "--worker") { t.want_worker = args[i + 1]; }
+            i = i + 2;
+        } else if (len(a) > 0 && a[0] == '-') {
+            return usage_error("task: unknown option " + a);
+        } else if (t.instructions == "") {
+            t.instructions = a;
+            i = i + 1;
+        } else {
+            return usage_error("task: put the instructions in quotes");
+        }
+    }
+    if (t.instructions == "") { return usage_error("task: what should be done? agentNet task \"<instructions>\" --repo <path>"); }
+    if (repo == "") { return usage_error("task: which repo? --repo <path>"); }
+    let (real, re) = real_path(repo);
+    if (re != ok || !is_dir(real + "/.git")) { eprint("agentNet task: " + repo + " isn't a git repository"); return 1; }
+    t.repo = real;
+    let (sha, ge) = git_commit(real, base);
+    if (ge != ok) { eprint("agentNet task: " + ge.msg); return 1; }
+    t.base = sha;
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet task: " + oe.msg); return 1; }
+    if (t.want_worker != "") {
+        let (_w, found, we) = worker_get(db, t.want_worker);
+        if (we != ok || !found) { eprint("agentNet task: no worker called " + t.want_worker); let _c = db_close(db); return 1; }
+    }
+    let (id, ce) = task_create(db, t);
+    let _c = db_close(db);
+    if (ce != ok) { eprint("agentNet task: " + ce.msg); return 1; }
+    let mut who = "any worker";
+    if (t.want_worker != "") { who = t.want_worker; }
+    print("queued task " + str(id) + " for " + who + ": " + real + " at " + substr(sha, 0, 12));
+    return 0;
+}
+
+// agentNet tasks [--state <state>]
+fn cmd_tasks(args: list str) -> int {
+    let mut state = "";
+    if (len(args) == 2 && args[0] == "--state") { state = args[1]; }
+    else if (len(args) != 0) { return usage_error("tasks [--state <state>]"); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet tasks: " + oe.msg); return 1; }
+    let (ts, le) = task_list(db, state);
+    let _c = db_close(db);
+    if (le != ok) { eprint("agentNet tasks: " + le.msg); return 1; }
+    if (len(ts) == 0) { print("no tasks"); return 0; }
+    print(pad("ID", 6) + pad("STATE", 13) + pad("WORKER", 12) + pad("BASE", 14) + "INSTRUCTIONS");
+    for (k in 0..len(ts)) {
+        let t = ts[k];
+        let mut w = t.worker;
+        if (w == "" && t.want_worker != "") { w = "(" + t.want_worker + ")"; }
+        if (w == "") { w = "-"; }
+        print(pad(str(t.id), 6) + pad(t.state, 13) + pad(w, 12) + pad(substr(t.base, 0, 12), 14) + one_line(t.instructions, 60));
+    }
+    return 0;
+}
+
+// agentNet cancel <task>
+fn cmd_cancel(args: list str) -> int {
+    if (len(args) != 1) { return usage_error("cancel <task>"); }
+    let id = int(args[0]);
+    if (id <= 0) { return usage_error("cancel: not a task number: " + args[0]); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet cancel: " + oe.msg); return 1; }
+    let (t, found, ge) = task_get(db, id);
+    if (ge != ok || !found) { eprint("agentNet cancel: no task " + str(id)); let _c = db_close(db); return 1; }
+    let me = task_move(db, id, t.state, "cancelled", "cancelled from the command line");
+    let _c = db_close(db);
+    if (me != ok) { eprint("agentNet cancel: " + me.msg); return 1; }
+    print("cancelled task " + str(id));
+    return 0;
+}

@@ -10,6 +10,10 @@ usage: agentNet <command> [arguments]
                         run one prompt on a worker now and show the result
   exec <name> [--] <command> [args...]
                         run a command in a worker's sandbox
+  task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>]
+                        queue a task
+  tasks [--state <state>]  the tasks and where each stands
+  cancel <task>         cancel a task
   status                workers, tasks and the queue
   logs <task>           a task's output so far
   events                follow events that need the boss
