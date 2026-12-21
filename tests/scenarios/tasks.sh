@@ -3,7 +3,7 @@
 # No sandbox needed, so this runs on Linux too.
 cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export AGENTNET_HOME="$tmp/state"
 fail=0

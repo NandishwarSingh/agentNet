@@ -4,7 +4,7 @@
 # about a second. No sandbox involved, so this runs on Linux too.
 cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 export AGENTNET_HOME="$tmp/state"
 follower=""
 trap 'if [ -n "$follower" ]; then kill "$follower" 2>/dev/null; wait "$follower" 2>/dev/null; fi; rm -rf "$tmp"' EXIT

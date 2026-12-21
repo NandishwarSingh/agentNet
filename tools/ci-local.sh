@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.." || exit 2
 report=0
 [ "${1:-}" = "--report" ] && report=1
 sha=$(git rev-parse HEAD)
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-ci.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 git clone -q --no-hardlinks . "$work/repo"
 git -C "$work/repo" checkout -q "$sha"

@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP scenario/workers (needs macOS)"; exit 0; fi
 bin="$(pwd)/build/agentNet"
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export AGENTNET_HOME="$tmp/state"
 fail=0

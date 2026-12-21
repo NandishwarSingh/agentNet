@@ -4,7 +4,7 @@
 # The planted strings are built at run time so this file stays clean itself.
 cd "$(dirname "$0")/../.." || exit 1
 check="$(pwd)/tools/privacy_check.sh"
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 plant() {
