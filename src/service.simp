@@ -202,6 +202,10 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
             slog(dir, "task " + str(t.id) + " on " + w.name + ": " + pe.msg);
             continue;
         }
+        let ape = ws_apply_partial(dir, w, t);
+        if (ape != ok) { slog(dir, "task " + str(t.id) + ": starting over: " + ape.msg); }
+        let mut handoff = "";
+        if (ape == ok) { handoff = handoff_note(dir, t.id); }
         let mut o = run_opts();
         o.model = w.model;
         if (t.model != "") { o.model = t.model; }
@@ -209,7 +213,7 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         if (t.effort != "") { o.effort = t.effort; }
         o.log_path = tdir + "/events.ndjson";
         o.dir = ws;
-        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, task_prompt(t, ws), o);
+        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, task_prompt(t, ws, handoff), o);
         if (se != ok) {
             let mut cols = list str;
             push(cols, "result");
@@ -222,6 +226,68 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         slog(dir, "task " + str(t.id) + " started on " + w.name);
     }
     return active;
+}
+
+// Take a running task off its worker: stop the run (SIGTERM, then SIGKILL
+// after 5 s), keep its partial work, put the task back in the queue.
+fn take_off(db: Db, dir: str, a_in: Active, reason: str) {
+    let mut a = a_in;
+    let _s = run_stop(a.h, 15);
+    let deadline = now_ms() + 5000;
+    while (run_open(a.h) && now_ms() < deadline) {
+        let mut fds = list int;
+        push(fds, a.h.out_fd);
+        push(fds, a.h.err_fd);
+        let (rev, pe) = poll_fds(fds, 100);
+        if (pe != ok) { break; }
+        a.h = run_step(a.h, rev[0], rev[1]);
+    }
+    if (run_open(a.h)) { let _k = run_stop(a.h, 9); }
+    let r = run_finish(a.h);
+    let mut said = r.last_text;
+    if (r.cur_text != "") { said = r.cur_text; }
+    let me = save_partial(db, dir, a.w, a.t, said, reason);
+    if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't requeue: " + me.msg); return; }
+    slog(dir, "task " + str(a.task_id) + " taken off " + a.worker + " (" + reason + "), back in the queue with its partial work");
+}
+
+// Workers being removed: their run is taken off and the worker row goes.
+fn handle_removals(db: Db, dir: str, active: list Active) -> list Active {
+    let mut still = list Active;
+    for (k in 0..len(active)) {
+        let a = active[k];
+        let (w, found, ge) = worker_get(db, a.worker);
+        if (ge == ok && (!found || w.state == "removing")) {
+            take_off(db, dir, a, "worker " + a.worker + " was removed");
+            if (found) {
+                let (st, pe) = db_prepare(db, "DELETE FROM workers WHERE name = ? AND state = 'removing'");
+                if (pe == ok) {
+                    let _b = bind_text(st, 1, a.worker);
+                    let (_rc, _se) = step(st);
+                    let _f = finalize(st);
+                }
+            }
+        } else {
+            push(still, a);
+        }
+    }
+    return still;
+}
+
+// Tasks still marked running from before a restart: keep their partial
+// work from the workspace left in the worker's home, and requeue them.
+fn recover_running(db: Db, dir: str) -> int {
+    let (ts, le) = task_list(db, "running");
+    if (le != ok) { return 0; }
+    let mut n = 0;
+    for (i in 0..len(ts)) {
+        let (w, found, _ge) = worker_get(db, ts[i].worker);
+        let mut me = ok;
+        if (found) { me = save_partial(db, dir, w, ts[i], "", "requeued after a restart"); }
+        else { me = task_move(db, ts[i].id, "running", "queued", "requeued after a restart"); }
+        if (me == ok) { n = n + 1; }
+    }
+    return n;
 }
 
 // Stop every check; they run again at the next start.
@@ -253,9 +319,11 @@ fn stop_all(db: Db, dir: str, active: list Active) {
     }
     for (k in 0..len(left)) {
         if (run_open(left[k].h)) { let _k = run_stop(left[k].h, 9); }
-        let _r = run_finish(left[k].h);
-        let me = task_move(db, left[k].task_id, "running", "queued", "the service stopped");
-        if (me == ok) { slog(dir, "task " + str(left[k].task_id) + " back in the queue (service stopping)"); }
+        let r = run_finish(left[k].h);
+        let mut said = r.last_text;
+        if (r.cur_text != "") { said = r.cur_text; }
+        let me = save_partial(db, dir, left[k].w, left[k].t, said, "the service stopped");
+        if (me == ok) { slog(dir, "task " + str(left[k].task_id) + " back in the queue with its partial work (service stopping)"); }
     }
 }
 
@@ -273,15 +341,15 @@ fn cmd_serve(args: list str) -> int {
     if (oe != ok) { eprint("agentNet serve: " + oe.msg); return 1; }
     let ce = service_claim(db);
     if (ce != ok) { eprint("agentNet serve: " + ce.msg); let _c = db_close(db); return 1; }
-    let (n, re) = task_recover(db);
+    let n = recover_running(db, dir);
     slog(dir, "service started, pid " + str(my_pid()) + "; requeued " + str(n) + " task(s) left running");
-    if (re != ok) { slog(dir, "requeue: " + re.msg); }
     let mut active = list Active;
     let mut verifies = list Verify;
     let pending = unverified(db);
     for (k in 0..len(pending)) { verifies = begin_verify(db, dir, verifies, pending[k]); }
     let mut stop = 0;
     while (stop == 0) {
+        active = handle_removals(db, dir, active);
         active = assign(db, dir, active);
         let mut fds = list int;
         for (k in 0..len(active)) {

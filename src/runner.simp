@@ -43,11 +43,14 @@ struct RunResult {
     exit_code: int,
     stderr: str,
     cc_version: str,
+    last_text: str,     // the worker's last finished message, for a handoff
+    cur_text: str,      // the message it was writing when the stream ended
 }
 
 fn run_result_empty() -> RunResult {
     return RunResult { outcome: "failed", session: "", stop_reason: "", final_text: "", turns: 0, tool_calls: 0,
-        tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown" };
+        tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown",
+        last_text: "", cur_text: "" };
 }
 
 // The installed Command Code's version, from its package.json, found
@@ -98,6 +101,20 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
             let et = json_text(nodes, ev, "type");
             if (et == "turn_start") { r.turns = r.turns + 1; }
             if (et == "tool_queued") { r.tool_calls = r.tool_calls + 1; }
+            if (et == "message_start") { r.cur_text = ""; }
+            if (et == "text_delta" && len(r.cur_text) < 20000) { r.cur_text = r.cur_text + json_text(nodes, ev, "delta"); }
+            if (et == "message_end") {
+                let c = json_get_key(nodes, ev, "content");
+                if (c >= 0 && json_kind(nodes, c) == json_kind_array()) {
+                    let mut text = "";
+                    for (i in 0..json_child_count(nodes, c)) {
+                        let item = json_get_index(nodes, c, i);
+                        if (json_text(nodes, item, "type") == "text") { text = text + json_text(nodes, item, "text"); }
+                    }
+                    if (len(str_trim(text)) > 0) { r.last_text = text; }
+                }
+                r.cur_text = "";
+            }
         }
     } else if (kind == "result") {
         r.session = json_text(nodes, root, "sessionId");

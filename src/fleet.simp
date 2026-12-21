@@ -1,0 +1,75 @@
+// Removing a worker while agentNet runs (PLAN.md C1). A busy worker's run
+// is taken off by the service, which keeps the partial work and requeues
+// the task; agentNet rm marks the worker and waits for that.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "cli.simp";
+import "tasks.simp";
+import "workers.simp";
+import "workspace.simp";
+import "service.simp";
+
+// The task running on `name`, if any.
+fn running_task_on(db: Db, name: str) -> (Task, bool) {
+    let (ts, le) = task_list(db, "running");
+    if (le != ok) { return task_none(), false; }
+    for (i in 0..len(ts)) { if (ts[i].worker == name) { return ts[i], true; } }
+    return task_none(), false;
+}
+
+fn fleet_remove(name: str, purge: bool) -> (str, error) {
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { return "", oe; }
+    let (w, found, ge) = worker_get(db, name);
+    if (ge != ok) { let _c = db_close(db); return "", ge; }
+    if (!found) { let _c = db_close(db); return "", fail("no worker called " + name); }
+    if (purge && w.adopted) {
+        let _c = db_close(db);
+        return "", fail(name + "'s sandbox was adopted from " + w.sandbox + "; agentNet only deletes sandboxes it made. Remove it without purging.");
+    }
+    let (t, busy) = running_task_on(db, name);
+    if (!busy) {
+        let _c = db_close(db);
+        let (msg, re) = remove_worker(name, purge);
+        return msg, re;
+    }
+    let mut note = "";
+    if (service_pid(db) > 0) {
+        // the service owns the run: ask it to take the task off, and wait
+        let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'removing' WHERE name = ?");
+        if (pe != ok) { let _c = db_close(db); return "", pe; }
+        let _b = bind_text(st, 1, name);
+        let (_rc, se) = step(st);
+        let _f = finalize(st);
+        if (se != ok) { let _c = db_close(db); return "", se; }
+        let deadline = now_ms() + 60000;
+        let mut gone = false;
+        while (!gone && now_ms() < deadline) {
+            sleep_ms(200);
+            let (_w2, still, _e2) = worker_get(db, name);
+            gone = !still;
+        }
+        if (!gone) { let _c = db_close(db); return "", fail("the service didn't take task " + str(t.id) + " off " + name + " within 60 s"); }
+        note = "its task " + str(t.id) + " went back to the queue with its partial work";
+    } else {
+        // no service: nothing is running it; keep what the workspace holds
+        let se = save_partial(db, dir, w, t, "", "worker " + name + " was removed");
+        if (se != ok) { let _c = db_close(db); return "", se; }
+        let (st, pe) = db_prepare(db, "DELETE FROM workers WHERE name = ?");
+        if (pe != ok) { let _c = db_close(db); return "", pe; }
+        let _b = bind_text(st, 1, name);
+        let (_rc, de) = step(st);
+        let _f = finalize(st);
+        if (de != ok) { let _c = db_close(db); return "", de; }
+        note = "task " + str(t.id) + " went back to the queue with its partial work";
+    }
+    let _c = db_close(db);
+    if (purge) {
+        let rme = remove_tree(w.sandbox);
+        if (rme != ok) { return "", fail("removed " + name + " (" + note + ") but couldn't delete its sandbox: " + rme.msg); }
+        return "removed " + name + " and deleted its sandbox; " + note, ok;
+    }
+    return "removed " + name + "; " + note + "; its sandbox stays at " + w.sandbox, ok;
+}

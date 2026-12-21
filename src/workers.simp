@@ -10,6 +10,7 @@ import "db.simp";
 import "paths.simp";
 import "sandbox.simp";
 import "runner.simp";
+import "fleet.simp";
 import "../.toolchain/simple/lib/time.simp";
 
 struct Worker {
@@ -371,7 +372,7 @@ fn cmd_rm(args: list str) -> int {
         else { return usage_error("rm: one worker at a time"); }
     }
     if (name == "") { return usage_error("rm: which worker? agentNet rm <name>"); }
-    let (msg, re) = remove_worker(name, purge);
+    let (msg, re) = fleet_remove(name, purge);
     if (re != ok) { eprint("agentNet rm: " + re.msg); return 1; }
     print(msg);
     return 0;

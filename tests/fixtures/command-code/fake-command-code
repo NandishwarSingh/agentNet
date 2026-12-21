@@ -37,6 +37,16 @@ case "$prompt" in
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;
     good*) echo "good" >> README.md; cat "$f/simple.ndjson" ;;
+    halfway*) printf '%s' "$2" > "$HOME/last-prompt"
+               if grep -q partial-work README.md; then
+                   echo "finished" >> README.md
+                   cat "$f/simple.ndjson"
+               else
+                   echo "partial-work" >> README.md
+                   echo '{"type":"event","event":{"type":"message_start"}}'
+                   echo '{"type":"event","event":{"type":"message_end","content":[{"type":"text","text":"Halfway: README changed, tests next."}]}}'
+                   sleep 60
+               fi ;;
     bad*) echo "bad" >> README.md; cat "$f/simple.ndjson" ;;
     readsrc*) cat "$(cat "$HOME/source-path")/README.md" > "$HOME/read-source.out" 2>&1 && echo read > "$HOME/read-source.result" || echo denied > "$HOME/read-source.result"
               cat "$f/simple.ndjson" ;;
