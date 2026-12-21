@@ -49,6 +49,8 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: The boss builds phases A and B itself. From phase C on, agentNet's own workers build parts of it, which doubles as the real-work test.
 - 2026-12-21: macOS first. Worker sandboxes use sandbox-exec profiles, so they need macOS; the pure logic is tested on Linux in CI too.
 - 2026-12-21: Worker output is data, never instructions to the boss. Worker logins stay in each worker's own sandbox and never leave it.
+- 2026-12-21: Licence: GPL-3.0 (the owner's choice).
+- 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 
 ## Phases
 
@@ -63,7 +65,7 @@ Those numbers are the baseline phase D is measured against.
 
 | Phase | State |
 |---|---|
-| A | Not started: the plan is written |
+| A | Started: A2 done (GPL-3.0) |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -75,7 +77,7 @@ Those numbers are the baseline phase D is measured against.
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
 | A1 | Repository, CI and the Simple toolchain pin | CI builds with the pinned simple-lang commit and runs the tests on macOS and Linux on every push, and a deliberately broken test makes it fail | 2 h | todo | infra | |
-| A2 | A licence | LICENSE is in the repo and the README names it | 10 min | todo | infra | owner |
+| A2 | A licence | LICENSE is in the repo and the README names it | 10 min | done 2026-12-21: GPL-3.0, the owner's choice; LICENSE is GitHub's canonical GPL-3.0 text (675 lines) and the README names it | infra | owner |
 | A3 | Keep private things out | CI fails if a tracked file holds a home path, an email address, a token-shaped string or a sandbox's login files; a planted test file proves it | 1 h | todo | infra, security | |
 
 ### A.2 What Simple needs first
@@ -132,8 +134,8 @@ Exit: the chaos run in the gate, with each task's end state in C6's status.
 |---|---|---|---|---|---|---|
 | D1 | Usage and cost per task and worker | `agentNet stats` shows tokens, turns, time and retries per task and per worker for a day, from the recorded event streams | 2 h | todo | core | |
 | D2 | Live status view | `agentNet status --watch` shows workers, their tasks and the queue, updating within 2 seconds of a change | 2 h | todo | cli | |
-| D3 | Install and docs | On a Mac with Simple's toolchain, Command Code and Claude Code installed, `./install.sh` sets agentNet up and the README walks through the first task; someone else follows it unaided | 2 h | todo | docs | |
-| D4 | Move over from the old setup | The old shell scripts, shared chat, tmux nudging and watchdog are retired, existing worker sandboxes are adopted with their logins, and nothing of the old setup runs | 1 h | todo | infra | owner |
+| D3 | Install and docs | On a Mac with Simple's toolchain, Command Code and Claude Code installed, `./install.sh` sets agentNet up from a fresh clone, and the README walks through the first task step by step | 2 h | todo | docs | |
+| D4 | Move over from the old setup | The old shell scripts, shared chat, tmux nudging and watchdog are retired, existing worker sandboxes are adopted with their logins, and nothing of the old setup runs | 1 h | todo | infra | |
 | D5 | Benchmark against the old setup | The same kind of 10-task batch runs through agentNet and the gate's three numbers are measured and written here | 1 h | todo | core | |
 
 Exit: the gate above, with the measured numbers in D5's status.

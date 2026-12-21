@@ -21,5 +21,7 @@ a task when it passed, failed, needs an answer, or its worker went down.
 
 It's written in [Simple](https://github.com/NandishwarSingh/simple-lang).
 
+Licence: GPL-3.0, see [LICENSE](LICENSE).
+
 Status: being built. The plan, with every step and how it gets checked, is in
 [PLAN.md](PLAN.md) and mirrored to the issues.
