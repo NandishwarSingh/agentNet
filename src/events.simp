@@ -25,18 +25,34 @@ fn first_line(s: str) -> str {
     return substr(s, 0, nl);
 }
 
-fn event_line(at: int, kind: str, task_id: int, worker: str, detail: str) -> str {
+// Worker-made text can reach a detail (a test's output, say): drop control
+// characters so it can't move the cursor or recolour the boss's terminal.
+fn printable(s: str) -> str {
+    let mut out = "";
+    let mut start = 0;
+    for (i in 0..len(s)) {
+        let c = s[i];
+        if (c < 32 || c == 127) {
+            out = out + substr(s, start, i) + " ";
+            start = i + 1;
+        }
+    }
+    return out + substr(s, start, len(s));
+}
+
+fn event_line(at: int, kind: str, task_id: int, worker: str, detail_in: str) -> str {
+    let detail = first_line(detail_in);
     let mut what = "";
     if (kind == "verified") { what = "passed its check"; }
     else if (kind == "verify-failed") { what = "failed its check: " + first_line(str_trim(substr(detail, 7, len(detail)))); }
     else if (kind == "verify-skipped") { what = "is done but wasn't checked: " + first_line(str_trim(substr(detail, 8, len(detail)))); }
     else if (kind == "failed") { what = "failed: " + first_line(detail); }
     else if (kind == "needs-input") { what = "needs an answer: " + first_line(detail); }
-    else if (kind == "worker-down") { return utc_iso(at) + " worker " + worker + " is down: " + first_line(detail); }
+    else if (kind == "worker-down") { return printable(utc_iso(at) + " worker " + worker + " is down: " + first_line(detail)); }
     else { what = kind + ": " + first_line(detail); }
     let mut who = "";
     if (worker != "") { who = " (" + worker + ")"; }
-    let line = utc_iso(at) + " task " + str(task_id) + who + " " + what;
+    let line = printable(utc_iso(at) + " task " + str(task_id) + who + " " + what);
     if (len(line) > 300) { return substr(line, 0, 297) + "..."; }
     return line;
 }

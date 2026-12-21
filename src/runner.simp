@@ -46,12 +46,14 @@ struct RunResult {
     error_text: str,    // the result's "error" field, when it ended in one
     last_text: str,     // the worker's last finished message, for a handoff
     cur_text: str,      // the message it was writing when the stream ended
+    blocked: int,       // tool results the sandbox refused
+    blocked_what: str,  // the first few of them, one per line
 }
 
 fn run_result_empty() -> RunResult {
     return RunResult { outcome: "failed", session: "", stop_reason: "", final_text: "", turns: 0, tool_calls: 0,
         tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown",
-        error_text: "", last_text: "", cur_text: "" };
+        error_text: "", last_text: "", cur_text: "", blocked: 0, blocked_what: "" };
 }
 
 // The installed Command Code's version, from its package.json, found
@@ -103,6 +105,21 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
             if (et == "turn_start") { r.turns = r.turns + 1; }
             if (et == "tool_queued") { r.tool_calls = r.tool_calls + 1; }
             if (et == "message_start") { r.cur_text = ""; }
+            if (et == "tool_completed") {
+                let res = json_get_key(nodes, ev, "result");
+                let mut text = "";
+                if (res >= 0 && json_kind(nodes, res) == json_kind_array()) {
+                    for (i in 0..json_child_count(nodes, res)) { text = text + json_text(nodes, json_get_index(nodes, res, i), "text"); }
+                }
+                if (str_contains(text, "Operation not permitted") || str_contains(text, "Permission denied")) {
+                    r.blocked = r.blocked + 1;
+                    if (r.blocked <= 5) {
+                        let mut what = json_text(nodes, ev, "toolName") + ": " + str_replace(str_trim(text), "\n", " ");
+                        if (len(what) > 160) { what = substr(what, 0, 157) + "..."; }
+                        r.blocked_what = r.blocked_what + what + "\n";
+                    }
+                }
+            }
             if (et == "text_delta" && len(r.cur_text) < 20000) { r.cur_text = r.cur_text + json_text(nodes, ev, "delta"); }
             if (et == "message_end") {
                 let c = json_get_key(nodes, ev, "content");

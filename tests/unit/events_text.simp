@@ -1,0 +1,23 @@
+// Event lines: worker-made text can't put control characters (terminal
+// escape codes, extra lines) on the boss's event stream.
+import "../../src/events.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn has_control(s: str) -> bool {
+    for (i in 0..len(s)) { if (s[i] < 32 || s[i] == 127) { return true; } }
+    return false;
+}
+
+fn main() -> int {
+    let esc = chr(27);
+    let evil = "gave up after 5 tries (connection): " + esc + "[2J" + esc + "[31mred" + chr(7) + chr(127) + "\r\nsecond line";
+    let line = event_line(1797900000000, "failed", 5, "w2", evil);
+    print("no control characters: " + str(!has_control(line)));
+    print("one line: " + str(!str_contains(line, "second line")));
+    print("text kept: " + str(str_contains(line, "[2J") && str_contains(line, "[31mred")));
+    print(line);
+    let down = event_line(1797900000000, "worker-down", 0, "w2", "paused" + esc + "[0m until later");
+    print("worker-down cleaned: " + str(!has_control(down)));
+    print("a plain line is unchanged: " + event_line(1797900000000, "verified", 3, "", "passed: make test"));
+    return 0;
+}

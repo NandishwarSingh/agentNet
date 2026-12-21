@@ -136,8 +136,12 @@ fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
     }
     push(cols, "result");
     push(cols, text);
-    let detail = r.outcome + ", " + str(r.turns) + " turns, " + str(r.tool_calls) + " tool calls, " +
+    let mut detail = r.outcome + ", " + str(r.turns) + " turns, " + str(r.tool_calls) + " tool calls, " +
         str(r.tokens_in) + " tokens in, " + str(r.tokens_out) + " out, command-code " + r.cc_version + diff_note;
+    if (r.blocked > 0) {
+        detail = detail + "; " + str(r.blocked) + " action(s) blocked by the sandbox";
+        let _b = event_add(db, "blocked", a.task_id, a.worker, str(r.blocked) + " action(s) blocked by the sandbox:\n" + r.blocked_what);
+    }
     let me = task_move_set(db, a.task_id, "running", to, cols, detail);
     if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't record the end: " + me.msg); return; }
     slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + to + " (" + detail + ")");
