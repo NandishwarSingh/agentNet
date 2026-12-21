@@ -28,7 +28,7 @@ fn usage() -> str {
         "  cancel <task>         cancel a task\n" +
         "  answer <task> \"<text>\"  answer a task, or send it back with feedback\n" +
         "  verify <task>         check a done task's work again\n" +
-        "  status                workers, tasks and the queue\n" +
+        "  status [--watch]      workers, tasks and the queue; --watch redraws it every second\n" +
         "  logs <task>           a task's output so far\n" +
         "  events [--since <id>] [--once]\n" +
         "                        follow the events that need the boss, one line each\n" +

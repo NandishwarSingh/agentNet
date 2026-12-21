@@ -1,0 +1,93 @@
+// agentNet status: durations, times, one-line text, verdict words, the
+// column layout, and one whole screen at a fixed time.
+import "../../src/status.simp";
+import "../../src/tasks.simp";
+import "../../src/workers.simp";
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+
+fn has_control(s: str) -> bool {
+    for (i in 0..len(s)) { if (s[i] < 32 || s[i] == 127) { return true; } }
+    return false;
+}
+
+fn main() -> int {
+    let now = 1797900000000;  // 2026-12-22T00:40:00Z
+    print("durations: " + dur_text(0) + ", " + dur_text(999) + ", " + dur_text(45000) + ", " + dur_text(60000) + ", " +
+        dur_text(125000) + ", " + dur_text(3600000) + ", " + dur_text(3 * 3600000 + 7 * 60000 + 59000) + ", " +
+        dur_text(2 * 86400000 + 4 * 3600000) + ", " + dur_text(-5000));
+    print("same day: " + clock_text(now + 5000, now));
+    print("next day: " + clock_text(now + 86400000, now));
+    print("ahead: " + until_text(now + 90000, now));
+    print("passed: " + until_text(now - 90000, now));
+
+    let esc = chr(27);
+    print("plain: [" + excerpt("add a README", 60) + "]");
+    print("lines and tabs: [" + excerpt("  fix\n\n\tthe   bug \r\n", 60) + "]");
+    let colour = excerpt("x" + esc + "[2J" + esc + "[31mred" + chr(7) + chr(127) + " y", 60);
+    print("escape codes: [" + colour + "] control left: " + str(has_control(colour)));
+    let c1 = excerpt("a" + chr(194) + chr(155) + "31mb", 60);
+    print("C1 control: [" + c1 + "] " + str(len(c1)));
+    print("cut: [" + excerpt("abcdefghijklmnop", 10) + "]");
+    // "é" is two bytes: the cut at byte 7 falls inside the one at 6 and 7
+    let cut = excerpt("abcdef" + "éééé", 10);
+    print("cut before a two-byte character: [" + cut + "] " + str(len(cut)));
+    let mut big = "";
+    for (i in 0..300) { big = big + "word "; }
+    let long = excerpt(big, 20);
+    print("long text: [" + long + "] " + str(len(long)));
+    print("long text that's mostly spaces: [" + excerpt("a" + str_repeat(" ", 500) + "b", 20) + "]");
+
+    print("verdicts: " + verdict_word("done", "passed: make test", true) + ", " + verdict_word("done", "failed: make test exited 2\nFAIL x", false) + ", " +
+        verdict_word("done", "skipped: the task has no test command", false) + ", " + verdict_word("done", "", true) + ", " +
+        verdict_word("done", "", false) + ", " + verdict_word("failed", "", true) + ", " + verdict_word("cancelled", "", false) + ", " +
+        verdict_word("done", ": odd", false));
+    print("models: " + model_text("", "") + ", " + model_text("m1", "") + ", " + model_text("", "high") + ", " + model_text("m1", "low"));
+    print("plural: " + plural(1, "task", "tasks") + ", " + plural(3, "task", "tasks"));
+
+    let mut cells = list str;
+    push(cells, "ID");
+    push(cells, "NAME");
+    push(cells, "NOTE");
+    push(cells, "1");
+    push(cells, "a-long-name");
+    push(cells, "x");
+    push(cells, "22");
+    push(cells, "b");
+    push(cells, "");
+    print("table:");
+    print(table_text(cells, 3));
+
+    let (tmp, _te) = make_temp_dir("agentnet-status-");
+    let (db, oe) = db_open_state(db_path(tmp));
+    if (oe != ok) { print("FAIL open: " + oe.msg); return 1; }
+    let (empty, e0) = status_text(db, now, 0, 0);
+    print("empty, error " + str(e0 != ok) + ":");
+    print(empty);
+    let _w1 = worker_insert(db, Worker { name: "w1", sandbox: "/b/w1", adopted: false, model: "m-slow", effort: "", state: "ready", port_lo: 47000 });
+    let _w2 = worker_insert(db, Worker { name: "w2", sandbox: "/b/w2", adopted: false, model: "", effort: "", state: "paused", port_lo: 47010 });
+    let _p = db_exec(db, "UPDATE workers SET paused_until = " + str(now + 600000) + " WHERE name = 'w2'");
+    for (i in 0..4) {
+        let mut t = task_none();
+        t.repo = "/r";
+        t.base = "abc";
+        t.instructions = "task number " + str(i + 1);
+        if (i == 1) { t.want_worker = "w2"; }
+        let (_id, ce) = task_create(db, t);
+        if (ce != ok) { print("create: " + ce.msg); }
+    }
+    let _r = db_exec(db, "UPDATE tasks SET state = 'running', worker = 'w1', started_at = " + str(now - 65000) + ", model = 'm-fast' WHERE id = 1");
+    let _q = db_exec(db, "UPDATE tasks SET not_before = " + str(now + 30000) + " WHERE id = 2");
+    let _d = db_exec(db, "UPDATE tasks SET state = 'done', worker = 'w1', finished_at = " + str(now - 600000) + ", verify = 'passed: make test' WHERE id = 3");
+    let _f = db_exec(db, "UPDATE tasks SET state = 'needs-input', worker = 'w1' WHERE id = 4");
+    let (screen, e1) = status_text(db, now, 4242, 0);
+    print("busy, error " + str(e1 != ok) + ":");
+    print(screen);
+    let _c = db_close(db);
+    let _rm = remove_tree(tmp);
+    return 0;
+}
