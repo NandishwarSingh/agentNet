@@ -1,0 +1,29 @@
+// Settings: defaults, storing values, and max_workers falling back on
+// values that aren't a number above 0.
+import "../../src/settings.simp";
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+
+fn main() -> int {
+    let (tmp, te) = make_temp_dir("agentnet-settings-");
+    if (te != ok) { print("FAIL temp: " + te.msg); return 1; }
+    let path = db_path(tmp);
+    let (db, oe) = db_open_state(path);
+    if (oe != ok) { print("FAIL open: " + oe.msg); return 1; }
+
+    print("fresh database: max-workers " + str(max_workers(db)));
+    print("unknown setting gets the fallback: " + setting_get(db, "nope", "fallback"));
+    let e2 = setting_set(db, "max-workers", "2");
+    print("set 2: ok " + str(e2 == ok) + ", max-workers " + str(max_workers(db)));
+    print("get max-workers: " + setting_get(db, "max-workers", "4"));
+    let _ea = setting_set(db, "max-workers", "abc");
+    print("after abc: max-workers " + str(max_workers(db)));
+    let _e0 = setting_set(db, "max-workers", "0");
+    print("after 0: max-workers " + str(max_workers(db)));
+    let _c = db_close(db);
+    let _r = remove_tree(tmp);
+    return 0;
+}

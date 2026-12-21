@@ -1,0 +1,35 @@
+// Settings kept in SQLite, one value per name.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+
+fn setting_get(db: Db, name: str, fallback: str) -> str {
+    let (st, pe) = db_prepare(db, "SELECT value FROM settings WHERE name = ?");
+    if (pe != ok) { return fallback; }
+    let _b = bind_text(st, 1, name);
+    let (rc, se) = step(st);
+    let mut out = fallback;
+    if (se == ok && rc == sqlite_step_row()) { out = column_text(st, 0); }
+    let _f = finalize(st);
+    return out;
+}
+
+fn setting_set(db: Db, name: str, value: str) -> error {
+    let (st, pe) = db_prepare(db, "INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)");
+    if (pe != ok) { return pe; }
+    let _1 = bind_text(st, 1, name);
+    let _2 = bind_text(st, 2, value);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    return se;
+}
+
+fn max_workers(db: Db) -> int {
+    let raw = setting_get(db, "max-workers", "4");
+    if (len(raw) == 0) { return 4; }
+    for (i in 0..len(raw)) {
+        if (raw[i] < '0' || raw[i] > '9') { return 4; }
+    }
+    let n = int(raw);
+    if (n <= 0) { return 4; }
+    return n;
+}

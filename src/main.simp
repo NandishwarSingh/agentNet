@@ -1,6 +1,7 @@
 // agentNet: a Claude Code boss and Command Code workers on one Mac.
 
 import "cli.simp";
+import "settings_cmds.simp";
 import "workers.simp";
 import "task_cmds.simp";
 import "service.simp";
@@ -38,5 +39,7 @@ fn main() -> int {
     if (cmd == "status") { return not_built(cmd, "D2"); }
     if (cmd == "logs") { return not_built(cmd, "B1"); }
     if (cmd == "events") { return cmd_events(args); }
+    if (cmd == "set") { return cmd_set(args); }
+    if (cmd == "get") { return cmd_get(args); }
     return usage_error("unknown command: " + cmd);
 }

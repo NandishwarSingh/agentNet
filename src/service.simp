@@ -26,6 +26,7 @@ import "workspace.simp";
 import "verify.simp";
 import "failures.simp";
 import "jobs.simp";
+import "settings.simp";
 
 extern fn getpid() -> i32;
 
@@ -183,7 +184,9 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
     let mut active = active_in;
     let (ws, le) = worker_list(db);
     if (le != ok) { slog(dir, "can't list workers: " + le.msg); return active; }
+    let limit = max_workers(db);
     for (i in 0..len(ws)) {
+        if (len(active) >= limit) { break; }
         let w = ws[i];
         if (w.state != "ready") { continue; }
         let mut busy = false;

@@ -81,6 +81,10 @@ fn migrations() -> list Migration {
             "ALTER TABLE tasks ADD COLUMN effort TEXT NOT NULL DEFAULT '';",
     });
     push(out, Migration {
+        name: "20261222040000_settings",
+        sql: "CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    });
+    push(out, Migration {
         name: "20261222050000_task_retries",
         sql: "ALTER TABLE tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;" +
             "ALTER TABLE tasks ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",

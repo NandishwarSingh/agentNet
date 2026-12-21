@@ -31,6 +31,8 @@ fn usage() -> str {
         "  logs <task>           a task's output so far\n" +
         "  events [--since <id>] [--once]\n" +
         "                        follow the events that need the boss, one line each\n" +
+        "  set <name> <value>    change a setting (max-workers, 1 to 64)\n" +
+        "  get <name>            show a setting\n" +
         "  mcp                   the boss's tools over MCP (stdin and stdout)\n" +
         "  help                  this text\n" +
         "  version               print the version";

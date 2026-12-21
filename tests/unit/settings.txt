@@ -1,0 +1,6 @@
+fresh database: max-workers 4
+unknown setting gets the fallback: fallback
+set 2: ok true, max-workers 2
+get max-workers: 2
+after abc: max-workers 4
+after 0: max-workers 4
