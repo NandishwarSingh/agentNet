@@ -18,6 +18,8 @@ usage: agentNet <command> [arguments]
   verify <task>         check a done task's work again
   status                workers, tasks and the queue
   logs <task>           a task's output so far
+  stats [--hours N]     tokens, turns, time and retries per task and worker
+                        in the last N hours (default 24)
   events [--since <id>] [--once]
                         follow the events that need the boss, one line each
   set <name> <value>    change a setting (max-workers, 1 to 64)

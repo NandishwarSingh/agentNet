@@ -30,6 +30,8 @@ fn usage() -> str {
         "  verify <task>         check a done task's work again\n" +
         "  status                workers, tasks and the queue\n" +
         "  logs <task>           a task's output so far\n" +
+        "  stats [--hours N]     tokens, turns, time and retries per task and worker\n" +
+        "                        in the last N hours (default 24)\n" +
         "  events [--since <id>] [--once]\n" +
         "                        follow the events that need the boss, one line each\n" +
         "  set <name> <value>    change a setting (max-workers, 1 to 64)\n" +

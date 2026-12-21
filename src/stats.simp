@@ -1,0 +1,304 @@
+// agentNet stats (PLAN.md D1): what the runs of the last N hours took, per
+// task and per worker, read from the runs table the service fills in as
+// each run ends (service.simp, record_run).
+//
+// A retry is a run that ended because the connection dropped or the run
+// crashed: those are the ends the service tries again and counts against
+// the task's attempts (failures.simp). A quota, removed or stopped run also
+// puts its task back in the queue, but because of the worker or the
+// service, not the task, so it isn't counted as one.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "cli.simp";
+import "workers.simp";
+
+// One finished run, with its task's state and check verdict as they are now.
+struct StatRun {
+    task_id: int,
+    worker: str,
+    kind: str,
+    turns: int,
+    tool_calls: int,
+    tokens_in: int,
+    tokens_out: int,
+    cache_read: int,
+    duration_ms: int,
+    task_state: str,    // "" if the task isn't in the tasks table
+    task_verify: str,
+}
+
+struct TaskStat {
+    task_id: int,
+    state: str,
+    check: str,         // passed, failed, skipped or -
+    workers: str,       // comma-separated, in the order they first ran it
+    runs: int,
+    retries: int,
+    turns: int,
+    tool_calls: int,
+    tokens_in: int,
+    tokens_out: int,
+    cache_read: int,
+    duration_ms: int,
+}
+
+struct WorkerStat {
+    worker: str,
+    runs: int,
+    tasks: int,
+    tokens_in: int,
+    tokens_out: int,
+    duration_ms: int,
+    ends: map str int,  // runs by how they ended, one entry per stat_kinds()
+}
+
+struct Stats {
+    tasks: list TaskStat,       // by task id
+    workers: list WorkerStat,   // by name
+    runs: int,
+    retries: int,
+    turns: int,
+    tool_calls: int,
+    tokens_in: int,
+    tokens_out: int,
+    cache_read: int,
+    duration_ms: int,
+}
+
+// How a run can end, as record_run writes it, in the order they're shown.
+fn stat_kinds() -> list str {
+    let mut out = list str;
+    push(out, "ok");
+    push(out, "failed");
+    push(out, "connection");
+    push(out, "quota");
+    push(out, "crash");
+    push(out, "removed");
+    push(out, "stopped");
+    return out;
+}
+
+fn is_retry(kind: str) -> bool {
+    return kind == "connection" || kind == "crash";
+}
+
+// The first word of a verdict verify.simp recorded ("passed: make test"),
+// or - when the task hasn't been checked.
+fn check_word(verify: str) -> str {
+    if (str_starts_with(verify, "passed")) { return "passed"; }
+    if (str_starts_with(verify, "failed")) { return "failed"; }
+    if (str_starts_with(verify, "skipped")) { return "skipped"; }
+    return "-";
+}
+
+// Seconds under a minute ("45s"), minutes:seconds above ("4:03", "125:00").
+fn fmt_time(ms: int) -> str {
+    let mut secs = (ms + 500) / 1000;
+    if (secs < 0) { secs = 0; }
+    if (secs < 60) { return str(secs) + "s"; }
+    return str(secs / 60) + ":" + time_pad(secs % 60, 2);
+}
+
+// "1 run", "3 runs".
+fn n_things(n: int, one: str, many: str) -> str {
+    if (n == 1) { return "1 " + one; }
+    return str(n) + " " + many;
+}
+
+fn hours_text(hours: int) -> str {
+    return n_things(hours, "hour", "hours");
+}
+
+fn max_stat_hours() -> int {
+    return 87600;   // ten years; keeps hours * 3600000 far from overflowing
+}
+
+// A --hours value: a whole number from 1 to max_stat_hours().
+fn parse_hours(s: str) -> (int, bool) {
+    if (len(s) == 0 || len(s) > 6) { return 0, false; }
+    for (i in 0..len(s)) {
+        if (s[i] < '0' || s[i] > '9') { return 0, false; }
+    }
+    let n = int(s);
+    if (n < 1 || n > max_stat_hours()) { return 0, false; }
+    return n, true;
+}
+
+// Runs that finished at or after `since_ms` (unix ms), by task, then in the
+// order they ran.
+fn stats_load(db: Db, since_ms: int) -> (list StatRun, error) {
+    let mut out = list StatRun;
+    let (st, pe) = db_prepare(db, "SELECT r.task_id, r.worker, r.kind, r.turns, r.tool_calls, r.tokens_in, r.tokens_out, r.cache_read, r.duration_ms, " +
+        "COALESCE(t.state, ''), COALESCE(t.verify, '') FROM runs r LEFT JOIN tasks t ON t.id = r.task_id " +
+        "WHERE r.finished_at >= ? ORDER BY r.task_id, r.id");
+    if (pe != ok) { return out, pe; }
+    let _b = bind_int(st, 1, since_ms);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok) { let _f = finalize(st); return out, se; }
+        if (rc != sqlite_step_row()) { break; }
+        push(out, StatRun {
+            task_id: column_int(st, 0), worker: column_text(st, 1), kind: column_text(st, 2),
+            turns: column_int(st, 3), tool_calls: column_int(st, 4), tokens_in: column_int(st, 5),
+            tokens_out: column_int(st, 6), cache_read: column_int(st, 7), duration_ms: column_int(st, 8),
+            task_state: column_text(st, 9), task_verify: column_text(st, 10),
+        });
+    }
+    let _f = finalize(st);
+    return out, ok;
+}
+
+fn worker_stat_new(name: str) -> WorkerStat {
+    let mut ends = map str int;
+    let kinds = stat_kinds();
+    for (k in 0..len(kinds)) { ends[kinds[k]] = 0; }
+    return WorkerStat { worker: name, runs: 0, tasks: 0, tokens_in: 0, tokens_out: 0, duration_ms: 0, ends: ends };
+}
+
+// Add the runs up per task, per worker and overall.
+fn stats_sum(runs: list StatRun) -> Stats {
+    let mut s = Stats { tasks: list TaskStat, workers: list WorkerStat, runs: 0, retries: 0, turns: 0, tool_calls: 0,
+        tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0 };
+    let mut task_at = map int int;
+    let mut by_worker = map str WorkerStat;
+    let mut pairs = map str int;    // "<task>\t<worker>" for each pair seen
+    for (i in 0..len(runs)) {
+        let r = runs[i];
+        // record_run takes the duration from the wall clock, so a clock set
+        // back during a run would make it negative.
+        let mut d = r.duration_ms;
+        if (d < 0) { d = 0; }
+        let mut retry = 0;
+        if (is_retry(r.kind)) { retry = 1; }
+        if (!has(task_at, r.task_id)) {
+            task_at[r.task_id] = len(s.tasks);
+            let mut state = r.task_state;
+            if (state == "") { state = "-"; }
+            push(s.tasks, TaskStat { task_id: r.task_id, state: state, check: check_word(r.task_verify), workers: "",
+                runs: 0, retries: 0, turns: 0, tool_calls: 0, tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0 });
+        }
+        if (!has(by_worker, r.worker)) { by_worker[r.worker] = worker_stat_new(r.worker); }
+        let ti = task_at[r.task_id];
+        let pair = str(r.task_id) + "\t" + r.worker;
+        if (!has(pairs, pair)) {
+            pairs[pair] = 1;
+            if (s.tasks[ti].workers != "") { s.tasks[ti].workers = s.tasks[ti].workers + ","; }
+            s.tasks[ti].workers = s.tasks[ti].workers + r.worker;
+            by_worker[r.worker].tasks = by_worker[r.worker].tasks + 1;
+        }
+        s.tasks[ti].runs = s.tasks[ti].runs + 1;
+        s.tasks[ti].retries = s.tasks[ti].retries + retry;
+        s.tasks[ti].turns = s.tasks[ti].turns + r.turns;
+        s.tasks[ti].tool_calls = s.tasks[ti].tool_calls + r.tool_calls;
+        s.tasks[ti].tokens_in = s.tasks[ti].tokens_in + r.tokens_in;
+        s.tasks[ti].tokens_out = s.tasks[ti].tokens_out + r.tokens_out;
+        s.tasks[ti].cache_read = s.tasks[ti].cache_read + r.cache_read;
+        s.tasks[ti].duration_ms = s.tasks[ti].duration_ms + d;
+
+        by_worker[r.worker].runs = by_worker[r.worker].runs + 1;
+        by_worker[r.worker].tokens_in = by_worker[r.worker].tokens_in + r.tokens_in;
+        by_worker[r.worker].tokens_out = by_worker[r.worker].tokens_out + r.tokens_out;
+        by_worker[r.worker].duration_ms = by_worker[r.worker].duration_ms + d;
+        // A kind this version doesn't know still counts as a run, just
+        // not in any of the columns.
+        if (has(by_worker[r.worker].ends, r.kind)) {
+            by_worker[r.worker].ends[r.kind] = by_worker[r.worker].ends[r.kind] + 1;
+        }
+
+        s.runs = s.runs + 1;
+        s.retries = s.retries + retry;
+        s.turns = s.turns + r.turns;
+        s.tool_calls = s.tool_calls + r.tool_calls;
+        s.tokens_in = s.tokens_in + r.tokens_in;
+        s.tokens_out = s.tokens_out + r.tokens_out;
+        s.cache_read = s.cache_read + r.cache_read;
+        s.duration_ms = s.duration_ms + d;
+    }
+    let mut names = list str;
+    for (w in by_worker) { push(names, w); }
+    sort(names);
+    for (k in 0..len(names)) { push(s.workers, by_worker[names[k]]); }
+    return s;
+}
+
+// Rows of `ncols` cells each, in columns two spaces apart. The last column
+// isn't padded, so lines don't end in spaces.
+fn table(cells: list str, ncols: int) -> str {
+    let mut widths = list int;
+    for (c in 0..ncols) { push(widths, 0); }
+    for (i in 0..len(cells)) {
+        let c = i % ncols;
+        if (len(cells[i]) > widths[c]) { widths[c] = len(cells[i]); }
+    }
+    let mut out = "";
+    let mut line = "";
+    for (i in 0..len(cells)) {
+        let c = i % ncols;
+        if (c == ncols - 1) {
+            out = out + line + cells[i] + "\n";
+            line = "";
+        } else {
+            line = line + pad(cells[i], widths[c] + 2);
+        }
+    }
+    return out;
+}
+
+fn stats_text(s: Stats, hours: int) -> str {
+    let mut tc = list str;
+    push(tc, "TASK"); push(tc, "STATE"); push(tc, "CHECK"); push(tc, "WORKERS"); push(tc, "RUNS"); push(tc, "RETRIES");
+    push(tc, "TURNS"); push(tc, "TOOL-CALLS"); push(tc, "TOKENS-IN"); push(tc, "TOKENS-OUT"); push(tc, "CACHE-READ"); push(tc, "TIME");
+    for (i in 0..len(s.tasks)) {
+        let t = s.tasks[i];
+        push(tc, str(t.task_id)); push(tc, t.state); push(tc, t.check); push(tc, t.workers);
+        push(tc, str(t.runs)); push(tc, str(t.retries)); push(tc, str(t.turns)); push(tc, str(t.tool_calls));
+        push(tc, str(t.tokens_in)); push(tc, str(t.tokens_out)); push(tc, str(t.cache_read)); push(tc, fmt_time(t.duration_ms));
+    }
+    let kinds = stat_kinds();
+    let mut wc = list str;
+    push(wc, "WORKER"); push(wc, "RUNS"); push(wc, "TASKS"); push(wc, "TOKENS-IN"); push(wc, "TOKENS-OUT"); push(wc, "TIME");
+    for (k in 0..len(kinds)) { push(wc, str_to_upper(kinds[k])); }
+    for (i in 0..len(s.workers)) {
+        let w = s.workers[i];
+        push(wc, w.worker); push(wc, str(w.runs)); push(wc, str(w.tasks));
+        push(wc, str(w.tokens_in)); push(wc, str(w.tokens_out)); push(wc, fmt_time(w.duration_ms));
+        for (k in 0..len(kinds)) { push(wc, str(w.ends[kinds[k]])); }
+    }
+    return "runs that finished in the last " + hours_text(hours) + "\n\n" +
+        table(tc, 12) + "\n" +
+        table(wc, 6 + len(kinds)) + "\n" +
+        "total: " + n_things(s.runs, "run", "runs") + " on " + n_things(len(s.tasks), "task", "tasks") +
+        " by " + n_things(len(s.workers), "worker", "workers") + ", " + n_things(s.retries, "retry", "retries") + ", " +
+        n_things(s.turns, "turn", "turns") + ", " + n_things(s.tool_calls, "tool call", "tool calls") + ", " +
+        n_things(s.tokens_in, "token", "tokens") + " in, " + n_things(s.tokens_out, "token", "tokens") + " out, " +
+        n_things(s.cache_read, "cache read", "cache reads") + ", run time " + fmt_time(s.duration_ms);
+}
+
+// The report for the `hours` before `now_ms` (unix ms).
+fn stats_report(db: Db, now_ms: int, hours: int) -> (str, error) {
+    let (runs, le) = stats_load(db, now_ms - hours * 3600000);
+    if (le != ok) { return "", le; }
+    if (len(runs) == 0) { return "no runs in the last " + hours_text(hours), ok; }
+    return stats_text(stats_sum(runs), hours), ok;
+}
+
+// agentNet stats [--hours N]
+fn cmd_stats(args: list str) -> int {
+    let mut hours = 24;
+    if (len(args) == 2 && args[0] == "--hours") {
+        let (n, good) = parse_hours(args[1]);
+        if (!good) { return usage_error("stats: --hours takes a whole number from 1 to " + str(max_stat_hours())); }
+        hours = n;
+    } else if (len(args) != 0) {
+        return usage_error("stats [--hours N]");
+    }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet stats: " + oe.msg); return 1; }
+    let (text, re) = stats_report(db, unix_ms(), hours);
+    let _c = db_close(db);
+    if (re != ok) { eprint("agentNet stats: " + re.msg); return 1; }
+    print(text);
+    return 0;
+}

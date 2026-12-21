@@ -1,0 +1,154 @@
+// agentNet stats: runs added up per task and per worker, retries, the
+// window (a run outside it doesn't count, one right on its edge does),
+// tasks' state and check, and the report's text.
+import "../../src/stats.simp";
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn hour() -> int { return 3600000; }
+
+fn add_task(db: Db, id: int, state: str, verify: str) {
+    let (st, pe) = db_prepare(db, "INSERT INTO tasks (id, repo, base, instructions, state, verify, created_at) VALUES (?, '/repo', 'abc123', 'task', ?, ?, 0)");
+    if (pe != ok) { print("FAIL task: " + pe.msg); return; }
+    let _1 = bind_int(st, 1, id);
+    let _2 = bind_text(st, 2, state);
+    let _3 = bind_text(st, 3, verify);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { print("FAIL task: " + se.msg); }
+}
+
+fn add_run(db: Db, task_id: int, worker: str, kind: str, finished_at: int, turns: int, tools: int, tin: int, tout: int, cache: int, dur: int) {
+    let (st, pe) = db_prepare(db, "INSERT INTO runs (task_id, worker, started_at, finished_at, outcome, kind, turns, tool_calls, tokens_in, tokens_out, cache_read, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    if (pe != ok) { print("FAIL run: " + pe.msg); return; }
+    let _1 = bind_int(st, 1, task_id);
+    let _2 = bind_text(st, 2, worker);
+    let _3 = bind_int(st, 3, finished_at - dur);
+    let _4 = bind_int(st, 4, finished_at);
+    let _5 = bind_text(st, 5, kind);
+    let _6 = bind_text(st, 6, kind);
+    let _7 = bind_int(st, 7, turns);
+    let _8 = bind_int(st, 8, tools);
+    let _9 = bind_int(st, 9, tin);
+    let _10 = bind_int(st, 10, tout);
+    let _11 = bind_int(st, 11, cache);
+    let _12 = bind_int(st, 12, dur);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { print("FAIL run: " + se.msg); }
+}
+
+fn task_line(t: TaskStat) -> str {
+    return "task " + str(t.task_id) + ": " + t.state + ", check " + t.check + ", workers " + t.workers +
+        ", runs " + str(t.runs) + ", retries " + str(t.retries) + ", turns " + str(t.turns) + ", tool calls " + str(t.tool_calls) +
+        ", in " + str(t.tokens_in) + ", out " + str(t.tokens_out) + ", cache " + str(t.cache_read) + ", " + str(t.duration_ms) + " ms";
+}
+
+fn worker_line(w: WorkerStat) -> str {
+    let mut ends = "";
+    let kinds = stat_kinds();
+    for (k in 0..len(kinds)) { ends = ends + " " + kinds[k] + "=" + str(w.ends[kinds[k]]); }
+    return "worker " + w.worker + ": runs " + str(w.runs) + ", tasks " + str(w.tasks) + ", in " + str(w.tokens_in) +
+        ", out " + str(w.tokens_out) + ", " + str(w.duration_ms) + " ms," + ends;
+}
+
+fn total_line(s: Stats) -> str {
+    return "total: runs " + str(s.runs) + ", tasks " + str(len(s.tasks)) + ", workers " + str(len(s.workers)) +
+        ", retries " + str(s.retries) + ", turns " + str(s.turns) + ", tool calls " + str(s.tool_calls) +
+        ", in " + str(s.tokens_in) + ", out " + str(s.tokens_out) + ", cache " + str(s.cache_read) + ", " + str(s.duration_ms) + " ms";
+}
+
+fn sum_since(db: Db, since: int) -> Stats {
+    let (runs, le) = stats_load(db, since);
+    if (le != ok) { print("FAIL load: " + le.msg); }
+    return stats_sum(runs);
+}
+
+fn main() -> int {
+    let (tmp, te) = make_temp_dir("agentnet-stats-");
+    if (te != ok) { print("FAIL temp: " + te.msg); return 1; }
+    let (db, oe) = db_open_state(db_path(tmp));
+    if (oe != ok) { print("FAIL open: " + oe.msg); return 1; }
+    let now = 1798000000000;
+
+    print("words: " + check_word("passed: make test") + " " + check_word("failed: make test exited 1\nFAIL x") + " " +
+        check_word("skipped: the task has no test command") + " " + check_word(""));
+    print("times: " + fmt_time(0) + " " + fmt_time(499) + " " + fmt_time(59499) + " " + fmt_time(59500) + " " +
+        fmt_time(65000) + " " + fmt_time(3725000) + " " + fmt_time(-4000));
+    let (h1, g1) = parse_hours("24");
+    let (_h2, g2) = parse_hours("0");
+    let (_h3, g3) = parse_hours("-3");
+    let (_h4, g4) = parse_hours("1.5");
+    let (_h5, g5) = parse_hours("");
+    let (h6, g6) = parse_hours("87600");
+    let (_h7, g7) = parse_hours("87601");
+    let (_h8, g8) = parse_hours("99999999999999999999");
+    print("hours: 24 " + str(g1) + " (" + str(h1) + "), 0 " + str(g2) + ", -3 " + str(g3) + ", 1.5 " + str(g4) +
+        ", empty " + str(g5) + ", 87600 " + str(g6) + " (" + str(h6) + "), 87601 " + str(g7) + ", 20 digits " + str(g8));
+
+    let (none, ne) = stats_report(db, now, 24);
+    print("empty database: " + none + " (ok " + str(ne == ok) + ")");
+
+    add_task(db, 1, "done", "passed: make test");
+    add_task(db, 2, "failed", "failed: make test exited 1\nFAIL x");
+    add_task(db, 3, "done", "skipped: the task has no test command");
+    add_task(db, 4, "queued", "");
+    add_task(db, 5, "done", "passed: make test");
+    // Task 2 dropped its connection on w1, crashed on w2, then failed on w2:
+    // two retries. Task 4 hit w1's quota, was taken off w2, then stopped
+    // with the service. Task 5's only run is 30 hours old.
+    add_run(db, 1, "w1", "ok", now - hour(), 10, 25, 12000, 800, 40000, 65000);
+    add_run(db, 2, "w1", "connection", now - 6 * hour(), 3, 4, 2000, 100, 5000, 30000);
+    add_run(db, 2, "w2", "crash", now - 5 * hour(), 2, 1, 1500, 50, 0, 12500);
+    add_run(db, 2, "w2", "failed", now - 4 * hour(), 8, 15, 9000, 700, 30000, 200000);
+    add_run(db, 3, "w2", "ok", now - 2 * hour(), 5, 9, 4000, 300, 10000, 45000);
+    add_run(db, 4, "w1", "quota", now - 3 * hour(), 1, 0, 500, 20, 0, 4000);
+    add_run(db, 4, "w2", "removed", now - hour() / 2, 4, 6, 3000, 250, 8000, 60000);
+    add_run(db, 4, "w1", "stopped", now - hour() / 6, 2, 2, 800, 40, 1000, 9000);
+    add_run(db, 5, "w1", "ok", now - 30 * hour(), 20, 40, 50000, 4000, 100000, 600000);
+
+    print("-- last 24 hours");
+    let s = sum_since(db, now - 24 * hour());
+    for (i in 0..len(s.tasks)) { print(task_line(s.tasks[i])); }
+    for (i in 0..len(s.workers)) { print(worker_line(s.workers[i])); }
+    print(total_line(s));
+
+    print("-- last 48 hours takes in task 5");
+    let s48 = sum_since(db, now - 48 * hour());
+    print(task_line(s48.tasks[4]));
+    print(worker_line(s48.workers[0]));
+    print(total_line(s48));
+
+    print("-- since exactly task 1's end: it counts");
+    let s1 = sum_since(db, now - hour());
+    for (i in 0..len(s1.tasks)) { print(task_line(s1.tasks[i])); }
+    print(total_line(s1));
+
+    print("-- a run whose task is gone, and a kind this version doesn't know");
+    add_run(db, 9, "w3", "lost", now - hour() / 10, 1, 1, 10, 1, 0, 1000);
+    let s9 = sum_since(db, now - hour() / 5);
+    print(task_line(s9.tasks[len(s9.tasks) - 1]));
+    print(worker_line(s9.workers[len(s9.workers) - 1]));
+    let _d = db_exec(db, "DELETE FROM runs WHERE task_id = 9");
+
+    print("-- report");
+    let (text, re) = stats_report(db, now, 24);
+    print("ok " + str(re == ok));
+    print(text);
+    let (later, _le) = stats_report(db, now + 2 * hour(), 1);
+    print(later);
+    let (one, _oe) = stats_load(db, now - hour() / 6);
+    let one_text = stats_text(stats_sum(one), 1);
+    let (lines, _se) = str_split(one_text, "\n");
+    print(lines[0]);
+    print(lines[len(lines) - 1]);
+
+    let _c = db_close(db);
+    let rm = remove_tree(tmp);
+    print("cleaned up: " + str(rm == ok));
+    return 0;
+}

@@ -9,6 +9,7 @@ import "mcp_server.simp";
 import "events.simp";
 import "boss.simp";
 import "fleet.simp";
+import "stats.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -41,6 +42,7 @@ fn main() -> int {
     if (cmd == "status") { return not_built(cmd, "D2"); }
     if (cmd == "logs") { return not_built(cmd, "B1"); }
     if (cmd == "events") { return cmd_events(args); }
+    if (cmd == "stats") { return cmd_stats(args); }
     if (cmd == "set") { return cmd_set(args); }
     if (cmd == "get") { return cmd_get(args); }
     return usage_error("unknown command: " + cmd);
