@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p ... --output-format stream-json`, for checking
+the bench harness without spending anything:
+
+    tools/bench/run.sh --dry-run --claude tools/bench/dryrun/fake-claude
+
+It does what a boss would, through agentNet's command line instead of MCP:
+the planning prompt's tasks are queued with `agentNet task`; for each event
+line, a passed task's diff is applied and committed, and a failed one is
+sent back with `agentNet answer`. Its stream has the same shape as Claude
+Code's, with made-up token counts.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+if "--version" in sys.argv:
+    print("0.0.0 (stand-in for Claude Code)")
+    sys.exit(0)
+args = sys.argv
+server = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["agentNet"]
+agentnet = server["command"]
+state = server["env"]["AGENTNET_HOME"]
+env = dict(os.environ, AGENTNET_HOME=state)
+prompt = sys.stdin.read()
+session = args[args.index("--resume") + 1] if "--resume" in args else "stand-in-session"
+calls = [0]
+
+
+def emit(m):
+    print(json.dumps(m), flush=True)
+
+
+def tool(name, inp, cmd):
+    calls[0] += 1
+    tid = "tool-%d" % calls[0]
+    emit({"type": "assistant", "message": {"id": "msg-%d" % calls[0], "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}],
+                                           "usage": {"input_tokens": 1, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "output_tokens": 20}}})
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "is_error": r.returncode != 0, "content": r.stdout + r.stderr}]}})
+
+
+emit({"type": "system", "subtype": "init", "session_id": session, "model": "stand-in",
+      "mcp_servers": [{"name": "agentNet", "status": "connected"}], "claude_code_version": "0.0.0", "permissionMode": "dontAsk"})
+if "Queue every one" in prompt:
+    repo = re.search(r"repository at (\S+)\. ", prompt).group(1)
+    for m in re.finditer(r"^Task (t\d\d) \(test command: ([^)]*)\)\n(.*)$", prompt, re.M):
+        tool("mcp__agentNet__task_create", {"instructions": m.group(3), "repo": repo, "test": m.group(2)},
+             [agentnet, "task", m.group(3), "--repo", repo, "--test", m.group(2)])
+else:
+    for line in prompt.splitlines():
+        m = re.search(r" task (\d+) .*?(passed|failed) its check", line)
+        if not m:
+            continue
+        task = m.group(1)
+        tool("mcp__agentNet__task_result", {"id": int(task)}, ["true"])
+        if m.group(2) == "passed":
+            diff = os.path.join(state, "tasks", task, "changes.diff")
+            tool("Bash", {"command": "git apply " + diff + " && git add -A && git commit"},
+                 ["sh", "-c", 'git apply "$1" && git add -A && git commit -q -m "Task $2"', "sh", diff, task])
+        else:
+            tool("mcp__agentNet__task_answer", {"id": int(task), "text": "The tests fail; finish it."},
+                 [agentnet, "answer", task, "The tests fail; finish it."])
+n = calls[0] + 1
+usage = {"input_tokens": n, "cache_read_input_tokens": 1000 * n, "cache_creation_input_tokens": 100 * n, "output_tokens": 20 * n}
+emit({"type": "assistant", "message": {"id": "msg-last", "content": [{"type": "text", "text": "done"}],
+                                       "usage": {"input_tokens": 1, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "output_tokens": 20}}})
+emit({"type": "result", "subtype": "success", "is_error": False, "session_id": session, "num_turns": n, "usage": usage,
+      "model_usage_since_last_result": {"stand-in": {"inputTokens": n, "cacheReadInputTokens": 1000 * n, "cacheCreationInputTokens": 100 * n,
+                                                     "outputTokens": 20 * n, "costUSD": 0}},
+      "total_cost_usd": 0, "permission_denials": [], "result": "done"})
