@@ -30,6 +30,7 @@ fn usage() -> str {
         "  status                workers, tasks and the queue\n" +
         "  logs <task>           a task's output so far\n" +
         "  events                follow events that need the boss\n" +
+        "  mcp                   the boss's tools over MCP (stdin and stdout)\n" +
         "  help                  this text\n" +
         "  version               print the version";
 }

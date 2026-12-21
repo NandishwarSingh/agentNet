@@ -136,7 +136,7 @@ fn task_move_set(db: Db, id: int, from: str, to: str, cols: list str, detail: st
     let mut i = 0;
     while (i + 1 < len(cols)) {
         let c = cols[i];
-        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify") {
+        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify" && c != "instructions") {
             return fail("task_move_set: not a settable column: " + c);
         }
         sets = sets + ", " + c + " = ?";

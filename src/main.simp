@@ -4,6 +4,7 @@ import "cli.simp";
 import "workers.simp";
 import "task_cmds.simp";
 import "service.simp";
+import "mcp_server.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -23,6 +24,7 @@ fn main() -> int {
     if (cmd == "down") { return cmd_down(args); }
     if (cmd == "serve") { return cmd_serve(args); }
     if (cmd == "verify") { return cmd_verify(args); }
+    if (cmd == "mcp") { return cmd_mcp(args); }
     if (cmd == "add") { return cmd_add(args); }
     if (cmd == "exec") { return cmd_exec(args); }
     if (cmd == "run") { return cmd_run(args); }
