@@ -50,6 +50,8 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: macOS first. Worker sandboxes use sandbox-exec profiles, so they need macOS; the pure logic is tested on Linux in CI too.
 - 2026-12-21: Worker output is data, never instructions to the boss. Worker logins stay in each worker's own sandbox and never leave it.
 - 2026-12-21: Licence: GPL-3.0 (the owner's choice).
+- 2026-12-21: No new logins to start with: agentNet adopts the three existing Command Code worker sandboxes, whose logins all checked out with `command-code status` on 2026-12-21. Logins stay where they are; agentNet runs Command Code inside those sandboxes.
+- 2026-12-21: Command Code updates itself (1.96.0 to 1.100.1 happened on a plain status check, and the install is shared by every sandbox), so the runner records the version for each run and a change shows up in the results.
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 
 ## Phases
@@ -96,8 +98,8 @@ Those numbers are the baseline phase D is measured against.
 | A8 | `agentNet` command skeleton | `agentNet help` lists up, down, add, rm, ls, status, logs and events; an unknown command exits 2 with a usage line; installed as ~/.local/bin/agentNet | 1 h | todo | cli | |
 | A9 | State in SQLite | workers, tasks and events tables created by timestamped migrations in one transaction; a second run changes nothing; tested | 1 h | todo | core | |
 | A10 | Worker sandboxes | `agentNet add w1` makes w1's sandbox from profiles kept in this repo, with its own home, test port range and no access to other sandboxes or the boss's config; a test inside w1 fails to read another worker's home | 2 h | todo | sandbox, security | |
-| A11 | Add, list and remove workers | `agentNet add w1` runs Command Code's login inside w1's sandbox once and records w1 as ready; `ls` shows it; `rm w1` stops and unregisters it and keeps its sandbox unless `--purge` | 1 h | todo | cli | owner |
-| A12 | Command Code runner | Runs one prompt headless in a worker's sandbox and turns its JSON event stream into a result: text, turns, tokens, exit code; tested against a fake command-code that replays a recorded stream, including an error and a cap hit | 2 h | todo | core | |
+| A11 | Add, list and remove workers | `agentNet add w1 --adopt <sandbox>` registers an existing worker sandbox with the Command Code login already in it (checked with `command-code status` inside the sandbox, no new login), and refuses while that sandbox's old worker is still running; `agentNet add w1` without `--adopt` makes a new sandbox and runs the login there once; `ls` shows each worker; `rm w1` stops and unregisters it and keeps its sandbox unless `--purge`. The first three workers are the old setup's three Command Code sandboxes, adopted | 1.5 h | todo | cli | |
+| A12 | Command Code runner | Runs one prompt headless in a worker's sandbox and turns its JSON event stream into a result: text, turns, tokens, exit code and the Command Code version that ran it; tested against a fake command-code that replays a recorded stream, including an error and a cap hit | 2 h | todo | core | |
 
 Exit: the gate above, run on this Mac and recorded in A12's status.
 
