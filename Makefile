@@ -25,9 +25,9 @@ test: build/agentNet
 # a binary that has run keeps its inode, and macOS then kills the new
 # contents for not matching the code signature it cached.
 install: build/agentNet
-	mkdir -p $(PREFIX)/bin
-	cp build/agentNet $(PREFIX)/bin/.agentNet.new
-	mv -f $(PREFIX)/bin/.agentNet.new $(PREFIX)/bin/agentNet
+	mkdir -p "$(PREFIX)/bin"
+	cp build/agentNet "$(PREFIX)/bin/.agentNet.new"
+	mv -f "$(PREFIX)/bin/.agentNet.new" "$(PREFIX)/bin/agentNet"
 
 clean:
 	rm -rf build
