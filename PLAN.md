@@ -54,6 +54,8 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: Command Code updates itself (1.96.0 to 1.100.1 happened on a plain status check, and the install is shared by every sandbox), so the runner records the version for each run and a change shows up in the results.
 - 2026-12-21: A full check of what agentNet needs from Simple found four more gaps beyond A5 to A7: process groups (A13), a child's stderr (A14), files and folders (A15) and full JSON text (A16), simple-lang #36 to #39. The rest of what agentNet needs is already in Simple or has a plain workaround (stderr writes through fd 2, a working folder through sh -c, dates from epoch ms, detaching through tmux or launchd).
 - 2026-12-21: The old setup's three Command Code workers were stopped and their sandboxes adopted into agentNet during A11, ahead of D4, which the owner had approved; `agent-net start <name>` still brings any of them back.
+- 2026-12-21: macOS CI runs on the owner's Mac for every change (tools/ci-local.sh --report, a "macos (local)" commit status), and GitHub's macOS job only by hand as the final check: hosted macOS runners kept failing to start. Phase gates that say "CI green on macOS" count the local run.
+- 2026-12-22: Phase A took about 6 hours of work against the 21.5 h estimate, most of it in the ten Simple additions; nothing in it needed to move to another language.
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 
 ## Phases
@@ -65,11 +67,11 @@ Those numbers are the baseline phase D is measured against.
 | C | A fleet that holds up | about 10 h | B | Chaos run: during a 5-task batch, remove a busy worker, add a new one, cut the network for 2 minutes and fake a quota hit; every task still ends done or failed with a reason, none lost and none run twice |
 | D | Mature and measured | about 8 h | C | A 10-task batch against the baseline above: boss input tokens per merged task at most half (10 million or less), zero check-ins that find nothing, and median time from done to verdict under 5 minutes |
 
-## Where it stands on 2026-12-21
+## Where it stands on 2026-12-22
 
 | Phase | State |
 |---|---|
-| A | In progress: everything but A12 done; A12 (the headless Command Code runner) next |
+| A | Done 2026-12-22: gate holds (add, ls and rm end to end; a real prompt on cc-c came back parsed with token counts; CI green on 2df5e90, Linux on GitHub and macOS on the owner's Mac) |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -105,7 +107,7 @@ Those numbers are the baseline phase D is measured against.
 | A9 | State in SQLite | workers, tasks and events tables created by timestamped migrations in one transaction; a second run changes nothing; tested | 1 h | done 2026-12-21: 7da0f40, src/db.simp applies pending migrations in one BEGIN IMMEDIATE transaction; tests/unit/db.simp shows a first open creates workers, tasks and events, a second run applies nothing, and a migration failing half way leaves no trace; leaks 0 | core | |
 | A10 | Worker sandboxes | `agentNet add w1` makes w1's sandbox from profiles kept in this repo, with its own home, test port range and no access to other sandboxes or the boss's config; a test inside w1 fails to read another worker's home | 2 h | done 2026-12-22: agentNet add makes a worker home and a 20-port block, and agentNet exec runs commands in its sandbox (profiles/*.sb embedded in the binary, plus generated lookup-only rules for the folders above the home and the worker's ports); tests/scenarios/sandbox.sh passes 14 checks on macOS, among them that w1 can't read w2's home, list the homes, read agentNet's state or the user's home, write outside its home, or reach w2's test port, and that it does reach the internet and its own port; local macOS run green on aa47144, GitHub Linux green (the scenario skips there) | sandbox, security | |
 | A11 | Add, list and remove workers | `agentNet add w1 --adopt <sandbox>` registers an existing worker sandbox with the Command Code login already in it (checked with `command-code status` inside the sandbox, no new login), and refuses while that sandbox's old worker is still running; `agentNet add w1` without `--adopt` makes a new sandbox and runs the login there once; `ls` shows each worker; `rm w1` stops and unregisters it and keeps its sandbox unless `--purge`. The first three workers are the old setup's three Command Code sandboxes, adopted | 1.5 h | done 2026-12-21: 77f010e; tests/scenarios/workers.sh passes 15 checks (adopting a logged-in sandbox, refusing one that isn't, refusing while Command Code runs outside agentNet and naming its pid, a new worker with and without the login, ls, rm keeping the sandbox, --purge only for sandboxes agentNet made); against the real Mac it refused main3 while the old workers ran, naming their pids; then with them stopped it adopted main3, main6 and main7 as cc-agent, cc-b and cc-c, each login verified by command-code status inside agentNet's own sandbox | cli | |
-| A12 | Command Code runner | Runs one prompt headless in a worker's sandbox and turns its JSON event stream into a result: text, turns, tokens, exit code and the Command Code version that ran it; tested against a fake command-code that replays a recorded stream, including an error and a cap hit | 2 h | todo | core | |
+| A12 | Command Code runner | Runs one prompt headless in a worker's sandbox and turns its JSON event stream into a result: text, turns, tokens, exit code and the Command Code version that ran it; tested against a fake command-code that replays a recorded stream, including an error and a cap hit | 2 h | done 2026-12-22: 2df5e90, src/runner.simp and agentNet run; tests/scenarios/runner.sh passes 14 checks against recordings of real runs (plain answer, 2 tool calls, a turn cap exiting 8, a bad model, a hang killed at 2 s leaving nothing running, garbage lines, lines split across writes, no result line, the event log), and tests/unit/runner_parse.simp checks the parser on Linux too; a real run on cc-c returned outcome done, 42, 15500 tokens in and 3 out, Command Code 1.100.1 | core | |
 
 Exit: the gate above, run on this Mac and recorded in A12's status.
 
