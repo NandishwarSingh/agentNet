@@ -76,7 +76,7 @@ Those numbers are the baseline phase D is measured against.
 | A | Done 2026-12-22: gate holds (add, ls and rm end to end; a real prompt on cc-c came back parsed with token counts; CI green on 2df5e90, Linux on GitHub and macOS on the owner's Mac) |
 | B | Done 2026-12-22: gate holds (a real task queued over MCP, done by cc-agent, checked by agentNet's own test run, one event line, no boss turns in between) |
 | C | Gate holds 2026-12-22 (tests/gates/phase-c.sh): during 5 tasks a busy worker was removed, one added, the network cut for 2 minutes (simulated inside the fake workers) and a quota hit; all 5 ended done, none lost, none finished twice or ran twice at once. Also on real workers: a busy worker removed and its task finished by another, re-adopted while the service ran, and a real --resume follow-up. C5's 4-worker load figure waits on a fourth login |
-| D | Not started |
+| D | In progress: D1 to D3 done, D5's tools built; next are the fixes from a full code review, then the real benchmark (D5) and retiring the old setup (D4) |
 
 ## Phase A: Foundation (about 21.5 h)
 
@@ -144,10 +144,10 @@ Exit: the chaos run in the gate, with each task's end state in C6's status.
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| D1 | Usage and cost per task and worker | `agentNet stats` shows tokens, turns, time and retries per task and per worker for a day, from the recorded event streams | 2 h | todo | core | |
-| D2 | Live status view | `agentNet status --watch` shows workers, their tasks and the queue, updating within 2 seconds of a change | 2 h | todo | cli | |
-| D3 | Install and docs | On a Mac with Simple's toolchain, Command Code and Claude Code installed, `./install.sh` sets agentNet up from a fresh clone, and the README walks through the first task step by step | 2 h | todo | docs | |
+| D1 | Usage and cost per task and worker | `agentNet stats` shows tokens, turns, time and retries per task and per worker for a day, from the recorded event streams | 2 h | done 2026-12-22: 4f71319; per task and per worker tokens, turns, time and retries for the last N hours (default 24), read from the runs table the service fills in from each event stream; tests/scenarios/stats.sh passes 25 checks | core | |
+| D2 | Live status view | `agentNet status --watch` shows workers, their tasks and the queue, updating within 2 seconds of a change | 2 h | done 2026-12-22: 8efa94b; tests/scenarios/status.sh passes 30 checks, and a change in the database showed on the watched screen after 917 to 965 ms in four runs | cli | |
+| D3 | Install and docs | On a Mac with Simple's toolchain, Command Code and Claude Code installed, `./install.sh` sets agentNet up from a fresh clone, and the README walks through the first task step by step | 2 h | done 2026-12-22: 8e0e682 and 7017b10; install.sh run twice from a fresh clone into a temporary prefix (11 s, then a no-op), and every command in the README's by-hand walkthrough run against a temporary state folder with the fake command-code; the walkthrough with the boss follows its instructions and wasn't run | docs | |
 | D4 | Move over from the old setup | The old shell scripts, shared chat, tmux nudging and watchdog are retired, existing worker sandboxes are adopted with their logins, and nothing of the old setup runs | 1 h | todo | infra | |
-| D5 | Benchmark against the old setup | The same kind of 10-task batch runs through agentNet and the gate's three numbers are measured and written here | 1 h | todo | core | |
+| D5 | Benchmark against the old setup | The same kind of 10-task batch runs through agentNet and the gate's three numbers are measured and written here | 1 h | partial 2026-12-22: 610aaaf, tools/bench measures the gate's three numbers and a 3-task dry run with fake workers went end to end (BENCHMARKS.md); still to do: the real 10-task batch | core | |
 
 Exit: the gate above, with the measured numbers in D5's status.

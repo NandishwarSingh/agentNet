@@ -1,7 +1,7 @@
 #!/bin/sh
-# The worker profile lets a worker open terminals: /dev/ttysNNN by path
+# The worker profile used to let a worker open terminals: /dev/ttysNNN by path
 # (read from /dev, write by regex) and /dev/tty. So from inside its
-# sandbox a worker can
+# sandbox a worker could
 #   1. print a fake prompt in any of the user's terminals and read what
 #      the user types there
 #   2. when agentNet up was started from a terminal (the service keeps it
@@ -55,8 +55,8 @@ if pid == 0:
     os.execv("/bin/sh", ["sh", "-c", '"$0" up --no-boss > /dev/null && exec cat > "$1"', bin, boss_in])
 end = time.time() + 30
 while time.time() < end and not os.path.exists(home + "/took-foreground") and not os.path.exists(home + "/tty-refused"):
-    select.select([fd], [], [], 0.2)
-    try: os.read(fd, 4096)
+    ready, _, _ = select.select([fd], [], [], 0.2)
+    try: ready and os.read(fd, 4096)
     except OSError: pass
 os.write(fd, b"typed-for-the-boss\n")
 time.sleep(2)

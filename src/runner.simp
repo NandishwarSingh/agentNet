@@ -14,6 +14,7 @@ import "../.toolchain/simple/lib/strings.simp";
 import "../.toolchain/simple/lib/fs.simp";
 import "../.toolchain/simple/lib/bytes.simp";
 import "sandbox.simp";
+import "children.simp";
 
 struct RunOpts {
     max_turns: int,
@@ -187,10 +188,13 @@ struct RunHandle {
     log_path: str,
     result: RunResult,
     started: bool,
+    exited: bool,    // command-code has ended; its pipes may still be open
+    code: int,
+    grace_end: int,  // when to stop waiting for those pipes
 }
 
 fn run_handle_none() -> RunHandle {
-    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", result: run_result_empty(), started: false };
+    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0 };
 }
 
 // Start one prompt on a worker without waiting for it. Feed the handle
@@ -228,8 +232,9 @@ fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (Ru
     let mut po = proc_opts();
     po.stderr_pipe = true;
     po.new_group = true;
-    // start from the worker's home: the sandbox can't read where we are
-    let cde = change_dir(home);
+    // start from /: the sandbox can't read where we are, and the home is
+    // the worker's to rearrange
+    let cde = change_dir("/");
     if (cde != ok) { return h, cde; }
     let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), po);
     if (se != ok) { return h, se; }
@@ -245,6 +250,7 @@ fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (Ru
 }
 
 fn run_open(h: RunHandle) -> bool {
+    if (h.exited && now_ms() >= h.grace_end) { return false; }
     return h.out_fd >= 0 || h.err_fd >= 0;
 }
 
@@ -256,6 +262,10 @@ fn run_late(h: RunHandle) -> bool {
 // handle's two fds (0 when not polled or nothing to report).
 fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
     let mut h = h_in;
+    if (h.started && !h.exited) {
+        let (done, code) = child_exited(h.pid);
+        if (done) { h.exited = true; h.code = code; h.grace_end = now_ms() + child_grace_ms(); }
+    }
     if (h.out_fd >= 0 && poll_ready(rev_out)) {
         let (chunk, re) = fd_read(h.out_fd, 65536);
         if (re != ok || len(chunk) == 0) {
@@ -290,8 +300,8 @@ fn run_stop(h: RunHandle, signal: int) -> error {
     return proc_kill_group(h.pid, signal);
 }
 
-// Wait for the process and work out the outcome. A run that is late is
-// killed first. Closes anything still open.
+// End the run, with anything it left in the background, and work out the
+// outcome. A run that is late is killed first. Closes anything still open.
 fn run_finish(h_in: RunHandle) -> RunResult {
     let mut h = h_in;
     let timed_out = run_late(h) && run_open(h);
@@ -301,7 +311,7 @@ fn run_finish(h_in: RunHandle) -> RunResult {
     if (h.err_fd >= 0) { let _b = fd_close(h.err_fd); }
     let mut r = h.result;
     if (!h.started) { return r; }
-    let (code, _we) = proc_wait(h.pid);
+    let code = child_end(h.pid, h.exited, h.code);
     r.exit_code = code;
     r.stderr = str_trim(h.err_text);
     if (timed_out) { r.outcome = "timed-out"; }
@@ -325,8 +335,9 @@ fn run_command_code(name: str, home: str, port_lo: int, prompt: str, o: RunOpts)
         let mut fds = list int;
         push(fds, h.out_fd);
         push(fds, h.err_fd);
-        let left = h.deadline - now_ms();
+        let mut left = h.deadline - now_ms();
         if (left <= 0) { break; }
+        if (left > 500) { left = 500; }  // to notice the program ending
         let (rev, pe) = poll_fds(fds, left);
         if (pe != ok) { break; }
         h = run_step(h, rev[0], rev[1]);

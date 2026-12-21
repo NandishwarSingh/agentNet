@@ -47,15 +47,32 @@
   (subpath "/private/etc")
   (subpath "/private/var/db/timezone")
   (subpath "/private/var/select")
-  (subpath "/dev")
+  (literal "/dev")
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/ptmx")
+  (literal "/dev/stdin")
+  (literal "/dev/stdout")
+  (literal "/dev/stderr")
+  (literal "/dev/dtracehelper")
+  (literal "/dev/autofs_nowait")
+  (subpath "/dev/fd")
   (subpath (param "BOX")))
 
 (allow file-write*
   (subpath (param "BOX"))
   (literal "/dev/null")
   (literal "/dev/zero")
-  (literal "/dev/tty")
   (literal "/dev/ptmx")
   (literal "/dev/dtracehelper")
-  (regex #"^/dev/ttys[0-9]+$")
   (subpath "/dev/fd"))
+
+; Terminals: only ones the worker opened itself (macOS hands it this
+; extension for them). Never /dev/tty or another /dev/ttys*, which are the
+; user's: a worker could print a fake prompt there and read the answer.
+(allow file-read* file-write*
+  (require-all
+    (regex #"^/dev/ttys[0-9]+$")
+    (extension "com.apple.sandbox.pty")))

@@ -84,8 +84,8 @@ final message becomes the task's result.
 ## The check
 
 If the task has a test command and the run finished, the verifier takes over,
-in its own sandbox with its own home (`~/.agentnet/verify`), no logins and its
-own test ports (48980 to 48999):
+in its own sandbox with a new home for each check (under `~/.agentnet/verify`,
+deleted afterwards), no logins and its own test ports (48980 to 48999):
 
 1. It clones the repo at the base commit and applies `changes.diff` with
    `git apply --index`. A diff that doesn't apply fails the check.
@@ -96,7 +96,10 @@ Setting up has 10 minutes and the test 20. The full output goes to
 `~/.agentnet/tasks/<id>/verify.log`. `agentNet verify <id>` runs the check
 again by hand.
 
-The test runs with HOME set to the verifier's folder and the same limits as a
+The check ends when the test command does, and anything it left running is
+killed.
+
+The test runs with HOME set to the check's own folder and the same limits as a
 worker, so it can't use anything under your home: no pip, npm or cargo caches
 and no tools installed there. Tools in /opt/homebrew, /usr/local and the
 system folders work, and so does fetching dependencies from the internet.
@@ -169,7 +172,7 @@ with `partial.diff` applied and the handoff note in its prompt.
   service.log           one line for each thing the service did
   boxes/<name>/         homes of the workers agentNet made
   tasks/<id>/           changes.diff, verify.log, events.ndjson; partial.diff and handoff.txt after a handoff
-  verify/               the verifier's home
+  verify/               a home for each check while it runs
   boss/mcp.json         the MCP config the boss starts with
   runs/                 event streams from agentNet run
 ```

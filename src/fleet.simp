@@ -70,7 +70,7 @@ fn fleet_remove(name: str, purge: bool) -> (str, error) {
     }
     let _c = db_close(db);
     if (purge) {
-        let rme = remove_tree(w.sandbox);
+        let rme = box_delete(w.sandbox, w.port_lo, w.name);
         if (rme != ok) { return "", fail("removed " + name + " (" + note + ") but couldn't delete its sandbox: " + rme.msg); }
         return "removed " + name + " and deleted its sandbox; " + note, ok;
     }

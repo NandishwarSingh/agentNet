@@ -15,20 +15,20 @@ case "$2" in
 esac
 cat "$HOME/fixtures/simple.ndjson"
 CC
-h=$(home_of w1); v="$AGENTNET_HOME/verify"
-extra_cleanup() { for f in "$h"/bg-*.pid "$v"/bg-*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; }
+h=$(home_of w1)
+extra_cleanup() { for f in "$h"/bg-*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; pkill -f 'sleep 3001[12]'; }
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 db "UPDATE workers SET state = 'ready'"
 make_repo "$tmp/repo"
-"$bin" task "RUN-QUIET: start a dev server" --repo "$tmp/repo" --test 'sleep 300 > /dev/null 2>&1 & echo $! > "$HOME/bg-check-1.pid"' > /dev/null
+"$bin" task "RUN-QUIET: start a dev server" --repo "$tmp/repo" --test 'sleep 30011 > /dev/null 2>&1 &' > /dev/null
 "$bin" up --no-boss > /dev/null
 wait_for 30 '[ -n "$(db "SELECT verify FROM tasks WHERE id = 1")" ]' || no "task 1 was never checked"
 sleep 1
 alive "$h/bg-run-quiet.pid" && no "a process task 1's run started in the background still runs after the run ended" || ok "a run's background processes end with it"
-alive "$v/bg-check-1.pid" && no "a process task 1's check started in the background still runs after the check ended" || ok "a check's background processes end with it"
+pgrep -f 'sleep 30011' > /dev/null && no "a process task 1's check started in the background still runs after the check ended" || ok "a check's background processes end with it"
 
-"$bin" task "simple" --repo "$tmp/repo" --test 'sleep 300 & echo $! > "$HOME/bg-check-2.pid"' > /dev/null
-wait_for 30 '[ -s "$v/bg-check-2.pid" ]' || no "task 2's check never started"
+"$bin" task "simple" --repo "$tmp/repo" --test 'sleep 30012 &' > /dev/null
+wait_for 30 '[ "$(state 2)" = done ]' || no "task 2 didn't finish"
 wait_for 10 '[ -n "$(db "SELECT verify FROM tasks WHERE id = 2")" ]' && ok "a check ends when its test exits" || no "10 s after task 2's test command exited its check is still going (a background process holds its output)"
 
 "$bin" task "RUN-LOUD: start a dev server" --repo "$tmp/repo" > /dev/null

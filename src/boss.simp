@@ -129,11 +129,13 @@ fn cmd_down(args: list str) -> int {
     if (oe != ok) { eprint("agentNet down: " + oe.msg); return 1; }
     let bpid = boss_pid(db);
     if (bpid > 0) {
+        // read before the kill: it tells this process from a later one that
+        // got the same pid
+        let started = proc_start(bpid);
         let _k = proc_kill(bpid, 15);
         let deadline = now_ms() + 10000;
-        let started = proc_start(bpid);
         while (now_ms() < deadline && proc_start(bpid) == started) { sleep_ms(100); }
-        if (proc_start(bpid) == started) { let _k9 = proc_kill(bpid, 9); }
+        if (started != "" && proc_start(bpid) == started) { let _k9 = proc_kill(bpid, 9); }
         print("stopped the boss (pid " + str(bpid) + ")");
     }
     let spid = service_pid(db);

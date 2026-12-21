@@ -2,6 +2,7 @@
 
 import "../.toolchain/simple/lib/sqlite.simp";
 import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
 import "../.toolchain/simple/lib/process.simp";
 import "../.toolchain/simple/lib/poll.simp";
 import "../.toolchain/simple/lib/strings.simp";
@@ -10,6 +11,7 @@ import "db.simp";
 import "paths.simp";
 import "sandbox.simp";
 import "runner.simp";
+import "jobs.simp";
 import "fleet.simp";
 import "../.toolchain/simple/lib/time.simp";
 
@@ -186,55 +188,40 @@ fn agentnet_service_pid() -> int {
 }
 
 // Run `cmd` in a worker's sandbox and collect its stdout, its stderr and
-// its exit code, giving up after `limit_ms`: the whole process group is
-// killed then. `extra_read` folders are readable for this command only.
+// its exit code, giving up after `limit_ms`. Its whole process group is
+// gone when this returns. `extra_read` folders are readable for this
+// command only.
 fn box_run_reading(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (str, str, int, error) {
-    let (sargs, ae) = box_args_reading(home, port_lo, extra_read, cmd);
-    if (ae != ok) { return "", "", -1, ae; }
-    let mut o = proc_opts();
-    o.stderr_pipe = true;
-    o.new_group = true;
-    // start from the worker's home: the sandbox can't read where we are
-    let cde = change_dir(home);
-    if (cde != ok) { return "", "", -1, cde; }
-    let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), o);
+    let (j0, se) = job_start(home, port_lo, name, extra_read, cmd, limit_ms);
     if (se != ok) { return "", "", -1, se; }
-    let _a = fd_close(p.stdin);
-    let _b = fd_close(p.cdp_in);
-    let _c = fd_close(p.cdp_out);
-    let mut fds = list int;
-    push(fds, p.stdout);
-    push(fds, p.stderr);
-    let mut outs = list str;
-    push(outs, "");
-    push(outs, "");
-    let mut open = 2;
-    let deadline = now_ms() + limit_ms;
-    let mut timed_out = false;
-    while (open > 0) {
-        let left = deadline - now_ms();
-        if (left <= 0) { timed_out = true; break; }
-        let (rev, pe) = poll_fds(fds, left);
-        if (pe != ok) { break; }
-        for (i in 0..2) {
-            if (fds[i] >= 0 && poll_ready(rev[i])) {
-                let (chunk, re) = fd_read(fds[i], 65536);
-                if (re != ok || len(chunk) == 0) {
-                    let _x = fd_close(fds[i]);
-                    fds[i] = -1;
-                    open = open - 1;
-                } else {
-                    outs[i] = outs[i] + chunk;
-                }
-            }
-        }
+    let mut j = j0;
+    j.keep = 0;
+    while (job_open(j) && !job_late(j)) {
+        let mut fds = list int;
+        push(fds, j.out_fd);
+        push(fds, j.err_fd);
+        let (rev, pe) = poll_fds(fds, 500);
+        if (pe != ok) { let _k = job_stop(j, 9); let (_j, _c) = job_finish(j); return j.out, j.err, -1, pe; }
+        j = job_step(j, rev[0], rev[1]);
     }
-    if (timed_out) { let _k = proc_kill_group(p.pid, 9); }
-    for (i in 0..2) { if (fds[i] >= 0) { let _y = fd_close(fds[i]); } }
-    let (code, we) = proc_wait(p.pid);
-    if (timed_out) { return outs[0], outs[1], -1, fail("timed out after " + str(limit_ms / 1000) + " s: " + str_join(cmd, " ")); }
-    if (we != ok) { return outs[0], outs[1], -1, we; }
-    return outs[0], outs[1], code, ok;
+    let timed_out = job_open(j);
+    let (done, code) = job_finish(j);
+    if (timed_out) { return done.out, done.err, -1, fail("timed out after " + str(limit_ms / 1000) + " s: " + str_join(cmd, " ")); }
+    return done.out, done.err, code, ok;
+}
+
+// Delete a sandbox folder agentNet made. The delete runs inside that
+// sandbox: code that ran there may have left symlinks, or still be swapping
+// folders for them, and from inside nothing outside the folder can go.
+fn box_delete(home: str, port_lo: int, name: str) -> error {
+    let mut cmd = list str;
+    push(cmd, "/bin/rm");
+    push(cmd, "-rf");
+    push(cmd, home);
+    let (out, code, e) = box_run(home, port_lo, name, cmd, 600000);
+    if (e != ok) { return e; }
+    if (code != 0 || path_exists(home)) { return fail("some of " + home + " is left: " + str_trim(out)); }
+    return ok;
 }
 
 fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> (str, int, error) {
@@ -310,11 +297,27 @@ fn cmd_add(args: list str) -> int {
     push(lcmd, "login");
     let (sargs, ae2) = box_args(w.sandbox, w.port_lo, lcmd);
     if (ae2 != ok) { eprint("agentNet add: " + ae2.msg); return 1; }
-    let cde = change_dir(w.sandbox);
+    let cde = change_dir("/");
     if (cde != ok) { eprint("agentNet add: " + cde.msg); return 1; }
     let xe = proc_exec(sandbox_exec_path(), sargs, box_env(name, w.sandbox, w.port_lo));
     eprint("agentNet add: " + xe.msg);
     return 1;
+}
+
+// A worker can read and write all of its sandbox, so a folder that holds
+// the user's home or agentNet's state can't be one.
+fn adoptable(home: str, dir: str) -> error {
+    let (uh, _hu) = env("HOME");
+    let mut inside = list str;
+    push(inside, uh);
+    push(inside, dir);
+    for (i in 0..len(inside)) {
+        let (rp, re) = real_path(inside[i]);
+        if (re == ok && (home == "/" || str_starts_with(rp + "/", home + "/"))) {
+            return fail(home + " holds " + rp + ", which a worker must not reach; adopt a folder of its own");
+        }
+    }
+    return ok;
 }
 
 // Add a worker: adopt an existing logged-in sandbox (adopt != ""), or make
@@ -335,6 +338,8 @@ fn add_worker(name: str, adopt: str, model: str, effort: str) -> (Worker, str, e
         let (rp, re) = real_path(adopt);
         if (re != ok) { let _c = db_close(db); return worker_none(), "", re; }
         home = rp;
+        let ue = adoptable(home, dir);
+        if (ue != ok) { let _c = db_close(db); return worker_none(), "", ue; }
         let (ws, le) = worker_list(db);
         if (le != ok) { let _c = db_close(db); return worker_none(), "", le; }
         for (k in 0..len(ws)) {
@@ -459,7 +464,7 @@ fn remove_worker(name: str, purge: bool) -> (str, error) {
     let _c = db_close(db);
     if (se != ok) { return "", se; }
     if (purge) {
-        let rme = remove_tree(w.sandbox);
+        let rme = box_delete(w.sandbox, w.port_lo, w.name);
         if (rme != ok) { return "", fail("removed " + name + " but couldn't delete its sandbox: " + rme.msg); }
         return "removed " + name + " and deleted its sandbox", ok;
     }
@@ -484,7 +489,7 @@ fn cmd_exec(args: list str) -> int {
     if (!found) { eprint("agentNet exec: no worker called " + name); return 1; }
     let (sargs, ae) = box_args(w.sandbox, w.port_lo, cmd);
     if (ae != ok) { eprint("agentNet exec: " + ae.msg); return 1; }
-    let ce = change_dir(w.sandbox);
+    let ce = change_dir("/");
     if (ce != ok) { eprint("agentNet exec: " + ce.msg); return 1; }
     let xe = proc_exec(sandbox_exec_path(), sargs, box_env(w.name, w.sandbox, w.port_lo));
     eprint("agentNet exec: " + xe.msg);

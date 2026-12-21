@@ -1,0 +1,36 @@
+// How a sandboxed child ends. It's over when the program itself exits:
+// something it left in the background may hold its output pipes open, so
+// they get a short grace period to drain, and then whatever is left of its
+// process group is killed.
+
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/poll.simp";
+
+fn child_grace_ms() -> int { return 2000; }
+
+// Has the child exited? If so it's reaped, and this gives its exit code.
+fn child_exited(pid: int) -> (bool, int) {
+    let (done, code, e) = proc_try_wait(pid);
+    if (e != ok) { return true, -1; }
+    return done, code;
+}
+
+// Make sure the child and its process group are gone; returns the child's
+// exit code. `exited` and `code` are what child_exited said, if it did.
+fn child_end(pid: int, exited: bool, code: int) -> int {
+    let mut done = exited;
+    let mut c = code;
+    let deadline = now_ms() + 5000;
+    while (!done && now_ms() < deadline) {
+        let (d, dc) = child_exited(pid);
+        done = d;
+        c = dc;
+        if (!done) { sleep_ms(10); }
+    }
+    let _k = proc_kill_group(pid, 9);
+    if (!done) {
+        let (wc, _we) = proc_wait(pid);
+        c = wc;
+    }
+    return c;
+}

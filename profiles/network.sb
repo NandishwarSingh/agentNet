@@ -1,7 +1,7 @@
 
 ; Network: anything outside this Mac, but nothing on it, except the
-; worker's own block of test ports, which agentNet adds after this.
-(allow network-bind network-inbound)
+; worker's own block of test ports, which agentNet adds after this, both
+; to listen on and to connect to.
 (allow network-outbound (remote ip "*:*"))
 (deny network-outbound (remote ip "localhost:*"))
 

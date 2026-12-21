@@ -70,19 +70,19 @@ fn latest_event(db: Db) -> int {
 // Print the boss's events after `after`; returns the last id seen.
 fn print_events(db: Db, after: int) -> int {
     let mut last = after;
-    let (st, pe) = db_prepare(db, "SELECT id, at, kind, task_id, worker, detail FROM events WHERE id > ? AND kind IN (" + boss_kinds() + ") ORDER BY id");
+    let (st, pe) = db_prepare(db, "SELECT id, at, kind, task_id, worker, detail, kind IN (" + boss_kinds() + ") FROM events WHERE id > ? ORDER BY id");
     if (pe != ok) { return last; }
     let _b = bind_int(st, 1, after);
     while (true) {
         let (rc, se) = step(st);
         if (se != ok || rc != sqlite_step_row()) { break; }
         last = column_int(st, 0);
+        // quiet kinds only advance the position; reading them here, not in a
+        // second query, means nothing committed in between is skipped
+        if (column_int(st, 6) == 0) { continue; }
         let _w = fd_write(1, event_line(column_int(st, 1), column_text(st, 2), column_int(st, 3), column_text(st, 4), column_text(st, 5)) + "\n");
     }
     let _f = finalize(st);
-    // quiet kinds advance the position too
-    let latest = latest_event(db);
-    if (latest > last) { last = latest; }
     return last;
 }
 

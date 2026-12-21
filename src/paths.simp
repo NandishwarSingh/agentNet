@@ -6,7 +6,11 @@ import "../.toolchain/simple/lib/fs.simp";
 fn state_dir() -> (str, error) {
     let (custom, has_custom) = env("AGENTNET_HOME");
     if (has_custom && len(custom) > 0) {
-        return custom, ok;
+        if (custom[0] == '/') { return custom, ok; }
+        // absolute from here on: sandboxed commands start from another folder
+        let (here, he) = real_path(".");
+        if (he != ok) { return "", he; }
+        return here + "/" + custom, ok;
     }
     let (home, has_home) = env("HOME");
     if (!has_home || len(home) == 0) {

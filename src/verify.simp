@@ -1,7 +1,9 @@
 // agentNet checks a task's work itself (PLAN.md B4): the diff is applied to
 // a fresh clone at the task's base and the task's test command runs there,
 // in the verifier's own sandbox, which has no logins and its own test
-// ports. Two jobs: prepare (clone and apply) and test. A diff that doesn't
+// ports. Every check gets a home of its own, deleted afterwards: a test is
+// the worker's code, and nothing it leaves may take part in another check.
+// Two jobs: prepare (clone and apply) and test. A diff that doesn't
 // apply, a failing test and a timeout all end as failed, with the last
 // lines of the output.
 
@@ -13,6 +15,7 @@ import "../.toolchain/simple/lib/time.simp";
 import "sandbox.simp";
 import "jobs.simp";
 import "tasks.simp";
+import "workers.simp";
 
 struct Verify {
     task_id: int,
@@ -23,12 +26,34 @@ struct Verify {
     vrepo: str,
 }
 
-fn verify_home(dir: str) -> (str, error) {
-    let want = dir + "/verify";
+fn verify_home(dir: str, id: int) -> (str, error) {
+    let want = dir + "/verify/" + str(id) + "-" + str(unix_ms());
     let ce = box_create(want);
     if (ce != ok) { return "", ce; }
     let (h, re) = real_path(want);
     return h, re;
+}
+
+// The check is over: delete its home.
+fn verify_clear(v: Verify) {
+    if (v.home != "") { let _d = box_delete(v.home, verify_port_lo(), "verifier"); }
+}
+
+// Homes left by checks that never ended (agentNet was killed) and are
+// older than any check can be.
+fn verify_clear_old(dir: str) {
+    let want = dir + "/verify";
+    let ce = box_create(want);
+    let (home, re) = real_path(want);
+    if (ce != ok || re != ok) { return; }
+    let mut cmd = list str;
+    push(cmd, "/usr/bin/find");
+    push(cmd, home);
+    push(cmd, "-mindepth"); push(cmd, "1");
+    push(cmd, "-maxdepth"); push(cmd, "1");
+    push(cmd, "-mmin"); push(cmd, "+60");
+    push(cmd, "-exec"); push(cmd, "/bin/rm"); push(cmd, "-rf"); push(cmd, "{}"); push(cmd, "+");
+    let (_o, _c, _e) = box_run(home, verify_port_lo(), "verifier", cmd, 120000);
 }
 
 fn last_lines(s: str, n: int) -> str {
@@ -45,12 +70,14 @@ fn verify_record(db: Db, dir: str, id: int, verdict: str, log: str) {
     let mut v = verdict;
     if (len(v) > 4000) { v = substr(v, 0, 4000); }
     let _w = write_file(dir + "/tasks/" + str(id) + "/verify.log", log);
-    let (st, pe) = db_prepare(db, "UPDATE tasks SET verify = ? WHERE id = ?");
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET verify = ? WHERE id = ? AND state = 'done'");
     if (pe == ok) {
         let _1 = bind_text(st, 1, v);
         let _2 = bind_int(st, 2, id);
         let (_rc, _se) = step(st);
         let _f = finalize(st);
+        // sent back or cancelled meanwhile: this verdict is about old work
+        if (db_changes(db) == 0) { return; }
     }
     let mut kind = "verify-failed";
     if (str_starts_with(v, "passed")) { kind = "verified"; }
@@ -61,19 +88,18 @@ fn verify_record(db: Db, dir: str, id: int, verdict: str, log: str) {
 // Start checking task t. Fails at once only if the job can't start.
 fn verify_start(dir: str, t: Task) -> (Verify, error) {
     let mut v = Verify { task_id: t.id, stage: "prepare", job: job_none(), t: t, home: "", vrepo: "" };
-    let (home, he) = verify_home(dir);
+    let (home, he) = verify_home(dir, t.id);
     if (he != ok) { return v, he; }
     v.home = home;
-    v.vrepo = home + "/runs/" + str(t.id);
+    v.vrepo = home + "/repo";
     let (tdir, te) = real_path(dir + "/tasks/" + str(t.id));
-    if (te != ok) { return v, te; }
+    if (te != ok) { verify_clear(v); return v, te; }
     let mut cmd = list str;
     push(cmd, "/bin/sh");
     push(cmd, "-c");
-    push(cmd, "set -e; rm -rf \"$1\"; mkdir -p \"$1\"; " +
-        "git clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"; cd \"$1\"; " +
-        "git -c advice.detachedHead=false checkout --quiet --detach \"$3\"; " +
-        "if [ -s \"$4\" ]; then git apply --index --whitespace=nowarn \"$4\" || exit 101; fi");
+    push(cmd, git_script_start() + "g clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"; cd \"$1\"; " +
+        "g -c advice.detachedHead=false checkout --quiet --detach \"$3\"; " +
+        "if [ -s \"$4\" ]; then g apply --index --whitespace=nowarn \"$4\" || exit 101; fi");
     push(cmd, "sh");
     push(cmd, v.vrepo);
     push(cmd, t.repo);
@@ -83,7 +109,7 @@ fn verify_start(dir: str, t: Task) -> (Verify, error) {
     push(reads, t.repo);
     push(reads, tdir);
     let (j, je) = job_start(home, verify_port_lo(), "verifier", reads, cmd, 600000);
-    if (je != ok) { return v, je; }
+    if (je != ok) { verify_clear(v); return v, je; }
     v.job = j;
     return v, ok;
 }
@@ -91,6 +117,12 @@ fn verify_start(dir: str, t: Task) -> (Verify, error) {
 // Call when v's job is done (or late). Moves on to the test, or records
 // the verdict. Returns the updated check and whether it's still going.
 fn verify_advance(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
+    let (v, going) = verify_next(db, dir, v_in);
+    if (!going) { verify_clear(v); }
+    return v, going;
+}
+
+fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
     let mut v = v_in;
     let (j, code) = job_finish(v.job);
     v.job = j;

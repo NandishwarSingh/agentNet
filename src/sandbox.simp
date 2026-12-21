@@ -103,9 +103,19 @@ fn box_policy_reading(home: str, port_lo: int, extra_read: list str) -> (str, er
     }
     let mut ports = "\n; This worker's test ports.\n";
     for (p in port_lo..port_lo + port_block_size()) {
-        ports = ports + "(allow network-outbound (remote ip \"localhost:" + str(p) + "\"))\n";
+        let at = "ip \"localhost:" + str(p) + "\"))\n";
+        ports = ports + "(allow network-outbound (remote " + at + "(allow network-bind network-inbound (local " + at;
     }
     return profile_worker() + lookups + reads + profile_network() + ports, ok;
+}
+
+// The start of every shell script that runs git for agentNet in a sandbox.
+// The worker writes its own home, so its ~/.gitconfig, the hooks that names
+// and a program called git in its ~/.local/bin must not take part.
+fn git_script_start() -> str {
+    return "set -e; export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin " +
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; " +
+        "g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }; ";
 }
 
 // The environment a worker's commands get: nothing inherited except a few

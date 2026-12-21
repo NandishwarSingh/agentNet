@@ -1,9 +1,8 @@
-# Shared setup for the tests in tests/bugs, sourced after setting $name.
-# Each test there proves a defect found in review: it fails while the
-# defect is there and passes once it's fixed (then it can move to
-# tests/scenarios). macOS only, like the scenarios.
+# Shared setup for the tests in tests/regressions, sourced after setting $name.
+# Each test there covers a defect found in review and since fixed. macOS
+# only, like most scenarios.
 cd "$(dirname "$0")/../.." || exit 1
-if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP bugs/$name (needs macOS)"; exit 0; fi
+if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP regressions/$name (needs macOS)"; exit 0; fi
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 export AGENTNET_HOME="$tmp/state"
@@ -17,14 +16,14 @@ cleanup() {
 }
 trap cleanup EXIT
 fail=0
-ok() { echo "PASS bugs/$name: $1"; }
-no() { echo "FAIL bugs/$name: $1"; fail=1; }
+ok() { echo "PASS regressions/$name: $1"; }
+no() { echo "FAIL regressions/$name: $1"; fail=1; }
 db() { sqlite3 "$AGENTNET_HOME/agentnet.db" "$1"; }
 state() { db "SELECT state FROM tasks WHERE id = $1"; }
 wait_for() { i=0; while [ $i -lt $(( $1 * 10 )) ]; do if eval "$2"; then return 0; fi; sleep 0.1; i=$((i + 1)); done; return 1; }
 # worker <name>: add it with the recordings, and its command-code read from stdin
 worker() {
-    "$bin" add "$1" --no-login > /dev/null || { echo "FAIL bugs/$name: add $1"; exit 1; }
+    "$bin" add "$1" --no-login > /dev/null || { echo "FAIL regressions/$name: add $1"; exit 1; }
     h="$AGENTNET_HOME/boxes/$1"
     mkdir -p "$h/fixtures"; cp tests/fixtures/command-code/*.ndjson "$h/fixtures/"
     cat > "$h/.local/bin/command-code"; chmod +x "$h/.local/bin/command-code"
