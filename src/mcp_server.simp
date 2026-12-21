@@ -73,7 +73,7 @@ fn mcp_tools_list() -> list McpTool {
     push(t, mcp_tool("task_result", "Everything about a finished task: the worker's summary, the check verdict with test output, the diff and the events.",
         schema(prop("id", "integer", "task id"), "\"id\"")));
     push(t, mcp_tool("task_cancel", "Cancel a task that isn't finished.", schema(prop("id", "integer", "task id"), "\"id\"")));
-    push(t, mcp_tool("task_answer", "Answer a task that needs input, or send a failed task back with feedback: the answer is added to its instructions and it goes back to the queue.",
+    push(t, mcp_tool("task_answer", "Answer a task that needs input, or send a failed or done task back with feedback. If its worker is still around, the task goes back to that worker and continues the same conversation; otherwise any worker continues from its changes so far.",
         schema(prop("id", "integer", "task id") + "," + prop("text", "string", "the answer or feedback for the worker"), "\"id\",\"text\"")));
     return t;
 }
@@ -205,16 +205,10 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
     }
     if (tool == "task_answer") {
         let (text, ht) = a_str(call.args, "text");
-        if (!ht || len(str_trim(text)) == 0) { return "task_answer needs text", true; }
-        if (t.state != "needs-input" && t.state != "failed") {
-            return "task " + str(id) + " is " + t.state + "; only a task that needs input or failed can be answered", true;
-        }
-        let mut cols = list str;
-        push(cols, "instructions");
-        push(cols, t.instructions + "\n\nThe boss's answer to your last attempt:\n" + text);
-        let me = task_move_set(db, id, t.state, "queued", cols, "answered by the boss");
-        if (me != ok) { return me.msg, true; }
-        return "task " + str(id) + " is back in the queue with the answer", false;
+        if (!ht) { return "task_answer needs text", true; }
+        let (msg, ae) = answer_task(db, id, text);
+        if (ae != ok) { return ae.msg, true; }
+        return msg, false;
     }
     return "unknown tool " + tool, true;
 }

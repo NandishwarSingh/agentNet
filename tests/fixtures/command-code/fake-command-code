@@ -5,10 +5,11 @@
 printf '%s\n' "$@" > "$HOME/last-args"
 f="$HOME/fixtures"
 prompt="$2"
-# a task prompt from the service names the recording as fake:<name>;
+# a task prompt from the service names the recording as fake:<name> (the
+# last one wins: a boss's answer comes after the instructions);
 # a prompt given to agentNet run starts with the name
 case "$prompt" in
-    *fake:*) prompt=$(printf '%s' "$prompt" | sed -n 's/.*fake:\([a-z]*\).*/\1/p' | head -1) ;;
+    *fake:*) prompt=$(printf '%s' "$prompt" | grep -o 'fake:[a-z]*' | tail -1 | cut -d: -f2) ;;
 esac
 case "$prompt" in
     simple*) cat "$f/simple.ndjson" ;;
@@ -37,6 +38,9 @@ case "$prompt" in
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;
     good*) echo "good" >> README.md; cat "$f/simple.ndjson" ;;
+    followup*) printf '%s' "$2" > "$HOME/last-prompt"
+               if grep -q good README.md; then echo "followup-saw-previous" >> README.md; else echo "followup-fresh" >> README.md; fi
+               cat "$f/simple.ndjson" ;;
     flaky*) n=$(cat "$HOME/flaky-count" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/flaky-count"
             if [ "$n" -lt 2 ]; then
                 cat "$f/netdown.ndjson"; echo "Error: Unable to connect to the API. Please check your network connection." >&2; exit 1

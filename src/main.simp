@@ -8,6 +8,7 @@ import "service.simp";
 import "mcp_server.simp";
 import "events.simp";
 import "boss.simp";
+import "fleet.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -34,6 +35,7 @@ fn main() -> int {
     if (cmd == "task") { return cmd_task(args); }
     if (cmd == "tasks") { return cmd_tasks(args); }
     if (cmd == "cancel") { return cmd_cancel(args); }
+    if (cmd == "answer") { return cmd_answer(args); }
     if (cmd == "rm") { return cmd_rm(args); }
     if (cmd == "ls") { return cmd_ls(args); }
     if (cmd == "status") { return not_built(cmd, "D2"); }

@@ -400,6 +400,7 @@ fn remove_worker(name: str, purge: bool) -> (str, error) {
     let _b = bind_text(st, 1, name);
     let (_rc, se) = step(st);
     let _f = finalize(st);
+    unpin_tasks(db, name);
     let _c = db_close(db);
     if (se != ok) { return "", se; }
     if (purge) {
@@ -476,4 +477,13 @@ fn cmd_run(args: list str) -> int {
     if (o.log_path != "") { print("events: " + o.log_path); }
     if (r.outcome == "done") { return 0; }
     return 1;
+}
+
+// Queued tasks pinned to a worker that's gone can go to any worker.
+fn unpin_tasks(db: Db, name: str) {
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE want_worker = ? AND state = 'queued'");
+    if (pe != ok) { return; }
+    let _b = bind_text(st, 1, name);
+    let (_rc, _se) = step(st);
+    let _f = finalize(st);
 }

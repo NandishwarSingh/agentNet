@@ -109,6 +109,8 @@ fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
     let mut cols = list str;
     push(cols, "session");
     push(cols, r.session);
+    push(cols, "answer");
+    push(cols, "");
     let (diff, de) = ws_diff(a.w, a.t);
     let mut diff_note = "";
     if (de != ok) {
@@ -197,19 +199,38 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         if (!got) { continue; }
         let tdir = dir + "/tasks/" + str(t.id);
         let _m = mkdir_p(tdir);
-        let (ws, pe) = ws_prepare(w, t);
-        if (pe != ok) {
-            let mut cols = list str;
-            push(cols, "result");
-            push(cols, pe.msg);
-            let _f = task_move_set(db, t.id, "running", "failed", cols, pe.msg);
-            slog(dir, "task " + str(t.id) + " on " + w.name + ": " + pe.msg);
-            continue;
+        // a reply to this worker's own earlier run continues that conversation
+        // in the workspace it left, as long as both are still there
+        let resume = t.answer != "" && t.session != "" && t.want_worker == w.name && is_dir(ws_repo(w.sandbox, t.id));
+        let mut ws = ws_repo(w.sandbox, t.id);
+        let mut prompt = "";
+        if (resume) {
+            prompt = "The boss read what you did on this task and replied:\n" + t.answer +
+                "\n\nYou're in the same repository with your changes so far. Make the changes asked for, " +
+                "then reply with a short summary of what you changed.";
+        } else {
+            let (ws2, pe) = ws_prepare(w, t);
+            if (pe != ok) {
+                let mut cols = list str;
+                push(cols, "result");
+                push(cols, pe.msg);
+                let _f = task_move_set(db, t.id, "running", "failed", cols, pe.msg);
+                slog(dir, "task " + str(t.id) + " on " + w.name + ": " + pe.msg);
+                continue;
+            }
+            ws = ws2;
+            let mut ape = ws_apply_partial(dir, w, t);
+            let mut handoff = "";
+            if (ape == ok) { handoff = handoff_note(dir, t.id); }
+            if (t.answer != "" && !path_exists(tdir + "/partial.diff")) {
+                // continuing someone else's finished attempt: start from its changes
+                ape = ws_apply_saved(dir, w, t, "changes.diff");
+                if (ape == ok) { handoff = "An earlier attempt at this task left the changes that are already applied in this repository.\n"; }
+            }
+            if (ape != ok) { slog(dir, "task " + str(t.id) + ": starting over: " + ape.msg); }
+            prompt = task_prompt(t, ws, handoff);
+            if (t.answer != "") { prompt = prompt + "\n\nThe boss looked at the last attempt and answered:\n" + t.answer; }
         }
-        let ape = ws_apply_partial(dir, w, t);
-        if (ape != ok) { slog(dir, "task " + str(t.id) + ": starting over: " + ape.msg); }
-        let mut handoff = "";
-        if (ape == ok) { handoff = handoff_note(dir, t.id); }
         let mut o = run_opts();
         o.model = w.model;
         if (t.model != "") { o.model = t.model; }
@@ -217,7 +238,8 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         if (t.effort != "") { o.effort = t.effort; }
         o.log_path = tdir + "/events.ndjson";
         o.dir = ws;
-        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, task_prompt(t, ws, handoff), o);
+        if (resume) { o.resume = t.session; }
+        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, prompt, o);
         if (se != ok) {
             let mut cols = list str;
             push(cols, "result");
@@ -227,7 +249,8 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
             continue;
         }
         push(active, Active { worker: w.name, task_id: t.id, h: h, w: w, t: t });
-        slog(dir, "task " + str(t.id) + " started on " + w.name);
+        if (resume) { slog(dir, "task " + str(t.id) + " continued on " + w.name + " (same conversation)"); }
+        else { slog(dir, "task " + str(t.id) + " started on " + w.name); }
     }
     return active;
 }

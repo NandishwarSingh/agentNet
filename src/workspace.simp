@@ -122,8 +122,13 @@ fn save_partial(db: Db, dir: str, w: Worker, t: Task, said: str, reason: str) ->
 // Apply a task's saved partial changes to a fresh workspace, inside the
 // worker's sandbox, which may read the task's folder for this command.
 fn ws_apply_partial(dir: str, w: Worker, t: Task) -> error {
+    return ws_apply_saved(dir, w, t, "partial.diff");
+}
+
+// Apply one of the task's saved diffs (a file in its task folder).
+fn ws_apply_saved(dir: str, w: Worker, t: Task, file: str) -> error {
     let tdir = task_dir(dir, t.id);
-    if (!path_exists(tdir + "/partial.diff")) { return ok; }
+    if (!path_exists(tdir + "/" + file)) { return ok; }
     let (real, re) = real_path(tdir);
     if (re != ok) { return re; }
     let mut cmd = list str;
@@ -132,7 +137,7 @@ fn ws_apply_partial(dir: str, w: Worker, t: Task) -> error {
     push(cmd, "cd \"$1\" && git apply --whitespace=nowarn \"$2\"");
     push(cmd, "sh");
     push(cmd, ws_repo(w.sandbox, t.id));
-    push(cmd, real + "/partial.diff");
+    push(cmd, real + "/" + file);
     let mut reads = list str;
     push(reads, real);
     let (_out, err, code, e) = box_run_reading(w.sandbox, w.port_lo, w.name, reads, cmd, 120000);

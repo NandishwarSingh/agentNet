@@ -10,6 +10,7 @@ import "tasks.simp";
 import "workers.simp";
 import "workspace.simp";
 import "service.simp";
+import "../.toolchain/simple/lib/strings.simp";
 
 // The task running on `name`, if any.
 fn running_task_on(db: Db, name: str) -> (Task, bool) {
@@ -52,6 +53,7 @@ fn fleet_remove(name: str, purge: bool) -> (str, error) {
             gone = !still;
         }
         if (!gone) { let _c = db_close(db); return "", fail("the service didn't take task " + str(t.id) + " off " + name + " within 60 s"); }
+        unpin_tasks(db, name);
         note = "its task " + str(t.id) + " went back to the queue with its partial work";
     } else {
         // no service: nothing is running it; keep what the workspace holds
@@ -63,6 +65,7 @@ fn fleet_remove(name: str, purge: bool) -> (str, error) {
         let (_rc, de) = step(st);
         let _f = finalize(st);
         if (de != ok) { let _c = db_close(db); return "", de; }
+        unpin_tasks(db, name);
         note = "task " + str(t.id) + " went back to the queue with its partial work";
     }
     let _c = db_close(db);
@@ -72,4 +75,48 @@ fn fleet_remove(name: str, purge: bool) -> (str, error) {
         return "removed " + name + " and deleted its sandbox; " + note, ok;
     }
     return "removed " + name + "; " + note + "; its sandbox stays at " + w.sandbox, ok;
+}
+
+// The boss answers a task that needs input, failed, or is done but needs
+// changes. If the worker that ran it is still around, the task goes back
+// to it and continues the same conversation; otherwise any worker picks it
+// up from the changes so far. Returns a line saying which.
+fn answer_task(db: Db, id: int, text: str) -> (str, error) {
+    if (len(str_trim(text)) == 0) { return "", fail("the answer is empty"); }
+    let (t, found, ge) = task_get(db, id);
+    if (ge != ok) { return "", ge; }
+    if (!found) { return "", fail("no task " + str(id)); }
+    if (t.state != "needs-input" && t.state != "failed" && t.state != "done") {
+        return "", fail("task " + str(id) + " is " + t.state + "; only a task that needs input, failed or is done can be answered");
+    }
+    let mut sticky = "";
+    if (t.worker != "" && t.session != "") {
+        let (w, wf, _we) = worker_get(db, t.worker);
+        if (wf && w.state != "removing") { sticky = w.name; }
+    }
+    let mut cols = list str;
+    push(cols, "answer");
+    push(cols, text);
+    push(cols, "want_worker");
+    push(cols, sticky);
+    push(cols, "verify");
+    push(cols, "");
+    let me = task_move_set(db, id, t.state, "queued", cols, "answered by the boss");
+    if (me != ok) { return "", me; }
+    if (sticky != "") { return "task " + str(id) + " is back in the queue for " + sticky + ", continuing its conversation", ok; }
+    return "task " + str(id) + " is back in the queue for any worker, starting from its changes so far", ok;
+}
+
+// agentNet answer <task> "<text>"
+fn cmd_answer(args: list str) -> int {
+    if (len(args) != 2) { return usage_error("answer <task> \"<text>\""); }
+    let id = int(args[0]);
+    if (id <= 0) { return usage_error("answer: not a task number: " + args[0]); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet answer: " + oe.msg); return 1; }
+    let (msg, ae) = answer_task(db, id, args[1]);
+    let _c = db_close(db);
+    if (ae != ok) { eprint("agentNet answer: " + ae.msg); return 1; }
+    print(msg);
+    return 0;
 }

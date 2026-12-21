@@ -6,7 +6,8 @@
 //                  when its worker goes away)
 //   needs-input -> queued (answered) or cancelled
 //   failed      -> queued (tried again)
-//   done, cancelled: final
+//   done        -> queued (the boss answered with review feedback)
+//   cancelled: final
 // Every move is a compare-and-set (UPDATE ... WHERE state = <from>), so two
 // parts of agentNet can never both move one task, and each move adds an
 // event.
@@ -34,16 +35,17 @@ struct Task {
     effort: str,
     attempts: int,      // runs that ended in a retried failure
     not_before: int,    // unix ms before which nobody may claim it again
+    answer: str,        // the boss's reply waiting to go to the worker
 }
 
 fn task_none() -> Task {
     return Task { id: 0, repo: "", base: "", instructions: "", test_cmd: "", want_worker: "", worker: "",
         state: "", session: "", result: "", diff_path: "", verify: "", created_at: 0, started_at: 0, finished_at: 0,
-        model: "", effort: "", attempts: 0, not_before: 0 };
+        model: "", effort: "", attempts: 0, not_before: 0, answer: "" };
 }
 
 fn task_cols() -> str {
-    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort, attempts, not_before";
+    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort, attempts, not_before, answer";
 }
 
 fn task_row(st: Stmt) -> Task {
@@ -53,7 +55,7 @@ fn task_row(st: Stmt) -> Task {
         session: column_text(st, 8), result: column_text(st, 9), diff_path: column_text(st, 10), verify: column_text(st, 11),
         created_at: column_int(st, 12), started_at: column_int(st, 13), finished_at: column_int(st, 14),
         model: column_text(st, 15), effort: column_text(st, 16),
-        attempts: column_int(st, 17), not_before: column_int(st, 18),
+        attempts: column_int(st, 17), not_before: column_int(st, 18), answer: column_text(st, 19),
     };
 }
 
@@ -62,6 +64,7 @@ fn task_can_move(from: str, to: str) -> bool {
     if (from == "running") { return to == "done" || to == "failed" || to == "needs-input" || to == "cancelled" || to == "queued"; }
     if (from == "needs-input") { return to == "queued" || to == "cancelled"; }
     if (from == "failed") { return to == "queued"; }
+    if (from == "done") { return to == "queued"; }  // the boss sends review feedback
     return false;
 }
 
@@ -145,7 +148,7 @@ fn task_move_set(db: Db, id: int, from: str, to: str, cols: list str, detail: st
     let mut i = 0;
     while (i + 1 < len(cols)) {
         let c = cols[i];
-        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify" && c != "instructions") {
+        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify" && c != "instructions" && c != "answer" && c != "want_worker") {
             return fail("task_move_set: not a settable column: " + c);
         }
         sets = sets + ", " + c + " = ?";
