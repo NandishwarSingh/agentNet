@@ -2,3 +2,7 @@ simple: outcome done, turns 1, tool calls 0, tokens 15490/5888/21, 6500 ms, stop
 tools: outcome done, turns 2, tool calls 2, tokens 31289/21504/195, 9523 ms, stop end_turn, session 36 chars, final [hi]
 cap: outcome max-turns, stop max_turns, final text starts true
 junk: outcome failed, turns 0
+refusals in an xcrun cache warning: 0
+refusals in a blocked cat: 1
+refusals in both together: 1
+refusals in a permission denied: 1

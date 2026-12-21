@@ -29,5 +29,10 @@ fn main() -> int {
     r = run_take_line(r, "[1,2,3]");
     r = run_take_line(r, "{\"type\":\"result\",\"subtype\":\"weird\"}");
     print("junk: outcome " + r.outcome + ", turns " + str(r.turns));
+    let xcrun = "stdout: PASS add  stderr: make: error: couldn't create cache file '/var/folders/x/T/xcrun_db-AbC' (errno=Operation not permitted)";
+    print("refusals in an xcrun cache warning: " + str(refusals(xcrun)));
+    print("refusals in a blocked cat: " + str(refusals("cat: /other/home/secret: Operation not permitted")));
+    print("refusals in both together: " + str(refusals(xcrun + " cat: /x: Operation not permitted")));
+    print("refusals in a permission denied: " + str(refusals("sh: /etc/x: Permission denied")));
     return 0;
 }

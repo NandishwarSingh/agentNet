@@ -91,6 +91,27 @@ fn json_text(nodes: list JsonNode, obj: int, key: str) -> str {
     return json_str_decoded(nodes, k);
 }
 
+fn count_of(s: str, sub: str) -> int {
+    let mut n = 0;
+    let mut from = 0;
+    while (true) {
+        let i = str_find_from(s, sub, from);
+        if (i < 0) { return n; }
+        n = n + 1;
+        from = i + len(sub);
+    }
+    return n;
+}
+
+// How many sandbox refusals a tool result reports, not counting Apple's
+// xcrun failing to write its cache in the shared temp folder: every make
+// and cc run does that, harmlessly, and counting it would bury real ones.
+fn refusals(text: str) -> int {
+    let n = count_of(text, "Operation not permitted") + count_of(text, "Permission denied") - count_of(text, "xcrun_db");
+    if (n < 0) { return 0; }
+    return n;
+}
+
 // Fold one line of the event stream into the result so far.
 fn run_take_line(r_in: RunResult, line: str) -> RunResult {
     let mut r = r_in;
@@ -111,7 +132,7 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
                 if (res >= 0 && json_kind(nodes, res) == json_kind_array()) {
                     for (i in 0..json_child_count(nodes, res)) { text = text + json_text(nodes, json_get_index(nodes, res, i), "text"); }
                 }
-                if (str_contains(text, "Operation not permitted") || str_contains(text, "Permission denied")) {
+                if (refusals(text) > 0) {
                     r.blocked = r.blocked + 1;
                     if (r.blocked <= 5) {
                         let mut what = json_text(nodes, ev, "toolName") + ": " + str_replace(str_trim(text), "\n", " ");
