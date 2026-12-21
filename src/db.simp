@@ -1,0 +1,128 @@
+// agentNet's state in SQLite: the database, its migrations, and the
+// tables for workers, tasks and events.
+//
+// A migration is a timestamped name and its SQL. Pending migrations are
+// applied in name order inside one BEGIN IMMEDIATE transaction, so either
+// all of them land or none do, and two agentNet processes starting at once
+// can't both apply the same one. Applied names are kept in
+// schema_migrations; running again changes nothing.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+
+struct Migration {
+    name: str,
+    sql: str,
+}
+
+fn migrations() -> list Migration {
+    let mut out = list Migration;
+    push(out, Migration {
+        name: "20261221233000_workers_tasks_events",
+        sql: "CREATE TABLE workers (" +
+            "name TEXT PRIMARY KEY, " +
+            "sandbox TEXT NOT NULL, " +
+            "adopted INTEGER NOT NULL DEFAULT 0, " +
+            "model TEXT NOT NULL DEFAULT '', " +
+            "effort TEXT NOT NULL DEFAULT '', " +
+            "state TEXT NOT NULL DEFAULT 'ready', " +
+            "paused_until INTEGER NOT NULL DEFAULT 0, " +
+            "created_at INTEGER NOT NULL, " +
+            "updated_at INTEGER NOT NULL);" +
+            "CREATE TABLE tasks (" +
+            "id INTEGER PRIMARY KEY, " +
+            "repo TEXT NOT NULL, " +
+            "base TEXT NOT NULL, " +
+            "instructions TEXT NOT NULL, " +
+            "test_cmd TEXT NOT NULL DEFAULT '', " +
+            "want_worker TEXT NOT NULL DEFAULT '', " +
+            "worker TEXT NOT NULL DEFAULT '', " +
+            "state TEXT NOT NULL DEFAULT 'queued', " +
+            "session TEXT NOT NULL DEFAULT '', " +
+            "result TEXT NOT NULL DEFAULT '', " +
+            "diff_path TEXT NOT NULL DEFAULT '', " +
+            "verify TEXT NOT NULL DEFAULT '', " +
+            "created_at INTEGER NOT NULL, " +
+            "started_at INTEGER NOT NULL DEFAULT 0, " +
+            "finished_at INTEGER NOT NULL DEFAULT 0);" +
+            "CREATE INDEX tasks_by_state ON tasks(state);" +
+            "CREATE TABLE events (" +
+            "id INTEGER PRIMARY KEY, " +
+            "at INTEGER NOT NULL, " +
+            "kind TEXT NOT NULL, " +
+            "task_id INTEGER NOT NULL DEFAULT 0, " +
+            "worker TEXT NOT NULL DEFAULT '', " +
+            "detail TEXT NOT NULL DEFAULT '');",
+    });
+    return out;
+}
+
+fn migration_applied(db: Db, name: str) -> (bool, error) {
+    let (st, pe) = db_prepare(db, "SELECT 1 FROM schema_migrations WHERE name = ?");
+    if (pe != ok) { return false, pe; }
+    let _b = bind_text(st, 1, name);
+    let (rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { return false, se; }
+    return rc == sqlite_step_row(), ok;
+}
+
+// Apply every pending migration in `list_in`, all in one transaction.
+// Returns how many were applied.
+fn migrate_with(db: Db, list_in: list Migration) -> (int, error) {
+    let ce = db_exec(db, "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)");
+    if (ce != ok) { return 0, ce; }
+    let be = db_exec(db, "BEGIN IMMEDIATE");
+    if (be != ok) { return 0, be; }
+    let mut applied = 0;
+    for (i in 0..len(list_in)) {
+        let m = list_in[i];
+        let (done, qe) = migration_applied(db, m.name);
+        if (qe != ok) {
+            let _r = db_exec(db, "ROLLBACK");
+            return 0, qe;
+        }
+        if (!done) {
+            let me = db_exec(db, m.sql);
+            if (me != ok) {
+                let _r = db_exec(db, "ROLLBACK");
+                return 0, fail("migration " + m.name + ": " + me.msg);
+            }
+            let (ins, ie) = db_prepare(db, "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)");
+            if (ie != ok) {
+                let _r = db_exec(db, "ROLLBACK");
+                return 0, ie;
+            }
+            let _b1 = bind_text(ins, 1, m.name);
+            let _b2 = bind_int(ins, 2, now_ms());
+            let (_rc, se) = step(ins);
+            let _f = finalize(ins);
+            if (se != ok) {
+                let _r = db_exec(db, "ROLLBACK");
+                return 0, se;
+            }
+            applied = applied + 1;
+        }
+    }
+    let cm = db_exec(db, "COMMIT");
+    if (cm != ok) {
+        let _r = db_exec(db, "ROLLBACK");
+        return 0, cm;
+    }
+    return applied, ok;
+}
+
+// Open the database at `path`, set it up for several processes (WAL, a
+// busy timeout), and bring the schema up to date.
+fn db_open_state(path: str) -> (Db, error) {
+    let (db, oe) = db_open(path);
+    if (oe != ok) { return db, oe; }
+    let te = db_busy_timeout(db, 5000);
+    if (te != ok) { let _c = db_close(db); return db, te; }
+    let we = db_exec(db, "PRAGMA journal_mode=WAL");
+    if (we != ok) { let _c = db_close(db); return db, we; }
+    let fe = db_exec(db, "PRAGMA foreign_keys=ON");
+    if (fe != ok) { let _c = db_close(db); return db, fe; }
+    let (_n, me) = migrate_with(db, migrations());
+    if (me != ok) { let _c = db_close(db); return db, me; }
+    return db, ok;
+}

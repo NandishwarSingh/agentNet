@@ -1,0 +1,62 @@
+// The migrations: the first run creates every table, a second run changes
+// nothing, and a migration that fails leaves the database as it was.
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+
+fn tables(db: Db) -> str {
+    let (st, e) = db_prepare(db, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
+    if (e != ok) { return "error: " + e.msg; }
+    let mut out = "";
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        if (len(out) > 0) { out = out + " "; }
+        out = out + column_text(st, 0);
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn count(db: Db, sql: str) -> int {
+    let (st, e) = db_prepare(db, sql);
+    if (e != ok) { return -1; }
+    let (rc, _se) = step(st);
+    let mut n = -1;
+    if (rc == sqlite_step_row()) { n = column_int(st, 0); }
+    let _f = finalize(st);
+    return n;
+}
+
+fn main() -> int {
+    let (tmp, te) = make_temp_dir("agentnet-db-");
+    if (te != ok) { print("FAIL temp: " + te.msg); return 1; }
+    let path = db_path(tmp);
+
+    let (db1, e1) = db_open_state(path);
+    print("first open: " + str(e1 == ok));
+    print("tables: " + tables(db1));
+    print("migrations recorded: " + str(count(db1, "SELECT count(*) FROM schema_migrations")));
+    let _c1 = db_close(db1);
+
+    let (db2, e2) = db_open(path);
+    let (n2, m2) = migrate_with(db2, migrations());
+    print("second run: applied " + str(n2) + ", ok " + str(m2 == ok));
+    print("tables unchanged: " + tables(db2));
+
+    // A pending migration that fails part way rolls back everything it did.
+    let mut broken = migrations();
+    push(broken, Migration { name: "20261221233500_half_good", sql: "CREATE TABLE half (x INTEGER); CREATE TABLE workers (dup INTEGER);" });
+    let (n3, m3) = migrate_with(db2, broken);
+    print("failing migration: applied " + str(n3) + ", error " + str(m3 != ok));
+    print("after the failure: " + tables(db2));
+    print("migrations recorded: " + str(count(db2, "SELECT count(*) FROM schema_migrations")));
+    print("journal mode: " + str(count(db2, "SELECT count(*) FROM pragma_journal_mode WHERE journal_mode = 'wal'") == 1));
+    let _c2 = db_close(db2);
+
+    let re = remove_tree(tmp);
+    print("cleaned up: " + str(re == ok));
+    return 0;
+}

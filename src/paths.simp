@@ -1,0 +1,29 @@
+// Where agentNet keeps its state: $AGENTNET_HOME, or ~/.agentnet.
+
+import "../.toolchain/simple/lib/bytes.simp";
+import "../.toolchain/simple/lib/fs.simp";
+
+fn state_dir() -> (str, error) {
+    let (custom, has_custom) = env("AGENTNET_HOME");
+    if (has_custom && len(custom) > 0) {
+        return custom, ok;
+    }
+    let (home, has_home) = env("HOME");
+    if (!has_home || len(home) == 0) {
+        return "", fail("HOME is not set, and neither is AGENTNET_HOME");
+    }
+    return home + "/.agentnet", ok;
+}
+
+// The state folder, created if it isn't there yet.
+fn ensure_state_dir() -> (str, error) {
+    let (dir, e) = state_dir();
+    if (e != ok) { return "", e; }
+    let me = mkdir_p(dir);
+    if (me != ok) { return "", me; }
+    return dir, ok;
+}
+
+fn db_path(dir: str) -> str {
+    return dir + "/agentnet.db";
+}
