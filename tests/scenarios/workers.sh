@@ -35,8 +35,16 @@ mkdir -p "$tmp/Sandboxes/old1/.commandcode" && echo '{}' > "$tmp/Sandboxes/old1/
 
 run ls && grep -q 'no workers yet' "$tmp/out" && pass "ls with none" || bad "ls with none"
 
-echo "4242 command-code" > "$tmp/ps.out"
+echo "4242 1 command-code" > "$tmp/ps.out"
 if run add cc1 --adopt "$tmp/Sandboxes/old1"; then bad "refuses while Command Code runs outside"; else grep -q 'pid 4242' "$tmp/out" && pass "refuses while Command Code runs outside (names pid 4242)" || bad "refusal names the pid"; fi
+# a Command Code that agentNet's own service started (its parent chain
+# reaches the service's pid) doesn't count
+"$bin" tasks > /dev/null
+sqlite3 "$AGENTNET_HOME/agentnet.db" "INSERT OR REPLACE INTO service (id, pid, started_at) VALUES (1, 7000, 0)"
+printf '7000 1 agentNet\n7001 7000 sandbox-exec\n7002 7001 command-code\n' > "$tmp/ps.out"
+run add cc0 --adopt "$tmp/Sandboxes/old1" && pass "agentNet's own running workers don't block adopting" || bad "own workers blocked adopting"
+run rm cc0 > /dev/null
+sqlite3 "$AGENTNET_HOME/agentnet.db" "DELETE FROM service"
 : > "$tmp/ps.out"
 
 run add cc1 --adopt "$tmp/Sandboxes/old1" --model deepseek/deepseek-v4.1-flash && grep -q 'adopted' "$tmp/out" && pass "adopts a logged-in sandbox" || bad "adopts a logged-in sandbox"

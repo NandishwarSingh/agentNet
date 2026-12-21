@@ -38,6 +38,12 @@ case "$prompt" in
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;
     good*) echo "good" >> README.md; cat "$f/simple.ndjson" ;;
+    netsens*) # a short task that needs the network: fails while net-off exists
+              if [ -f "$HOME/net-off" ]; then cat "$f/netdown.ndjson"; echo "Error: Unable to connect to the API. Please check your network connection." >&2; exit 1; fi
+              if [ -f "$HOME/quota-now" ]; then rm -f "$HOME/quota-now"
+                  echo '{"type":"result","subtype":"error","sessionId":"q","usage":{},"durationMs":5,"finalText":"","error":"Error: Usage limit reached. Try again in 1 minutes."}'
+                  echo "Error: Usage limit reached. Try again in 1 minutes." >&2; exit 1; fi
+              sleep 2; echo "netsens-done-by-$AGENTNET_WORKER" >> README.md; cat "$f/simple.ndjson" ;;
     attack*) # each line of $HOME/attacks is a shell command to try; report
              # every result as a tool event, then end with planted text
              i=0

@@ -117,27 +117,72 @@ fn open_state() -> (Db, str, error) {
 // Pids of Command Code processes running on this Mac that agentNet didn't
 // start. Command Code hides its environment, so there's no telling which
 // sandbox such a process belongs to; adopting waits until there are none.
+// Processes whose parent chain reaches agentNet's service are its own
+// workers and don't count.
 fn outside_command_code() -> (list int, error) {
     let mut pids = list int;
     let mut a = list str;
     push(a, "-axo");
-    push(a, "pid=,comm=");
+    push(a, "pid=,ppid=,comm=");
     let (out, code, e) = proc_run("ps", a, list str);
     if (e != ok) { return pids, e; }
     if (code != 0) { return pids, fail("ps exited " + str(code)); }
     let (lines, _se) = str_split(out, "\n");
+    let mut all_pid = list int;
+    let mut all_ppid = list int;
+    let mut all_comm = list str;
     for (i in 0..len(lines)) {
         let line = str_trim(lines[i]);
-        let sp = str_find(line, " ");
-        if (sp > 0) {
-            let comm = str_trim(substr(line, sp + 1, len(line)));
-            let mut k = len(comm) - 1;
-            while (k >= 0 && comm[k] != '/') { k = k - 1; }
-            let base = substr(comm, k + 1, len(comm));
-            if (base == "command-code") { push(pids, int(substr(line, 0, sp))); }
+        let sp1 = str_find(line, " ");
+        if (sp1 > 0) {
+            let rest = str_trim(substr(line, sp1 + 1, len(line)));
+            let sp2 = str_find(rest, " ");
+            if (sp2 > 0) {
+                push(all_pid, int(substr(line, 0, sp1)));
+                push(all_ppid, int(substr(rest, 0, sp2)));
+                let comm = str_trim(substr(rest, sp2 + 1, len(rest)));
+                let mut k = len(comm) - 1;
+                while (k >= 0 && comm[k] != '/') { k = k - 1; }
+                push(all_comm, substr(comm, k + 1, len(comm)));
+            }
+        }
+    }
+    let service = agentnet_service_pid();
+    for (i in 0..len(all_pid)) {
+        if (all_comm[i] == "command-code") {
+            // walk up the parents; stop at pid 1 or after 64 steps
+            let mut ours = false;
+            let mut cur = all_ppid[i];
+            let mut steps = 0;
+            while (cur > 1 && steps < 64 && !ours) {
+                if (service > 0 && cur == service) { ours = true; }
+                let mut next = 0;
+                for (j in 0..len(all_pid)) { if (all_pid[j] == cur) { next = all_ppid[j]; } }
+                cur = next;
+                steps = steps + 1;
+            }
+            if (!ours) { push(pids, all_pid[i]); }
         }
     }
     return pids, ok;
+}
+
+// The pid recorded for agentNet's service, or 0 (not checked for being
+// alive: a stale pid simply never matches a parent).
+fn agentnet_service_pid() -> int {
+    let (dir, de) = state_dir();
+    if (de != ok) { return 0; }
+    let (db, oe) = db_open(db_path(dir));
+    if (oe != ok) { return 0; }
+    let (st, pe) = db_prepare(db, "SELECT pid FROM service WHERE id = 1");
+    let mut pid = 0;
+    if (pe == ok) {
+        let (rc, se) = step(st);
+        if (se == ok && rc == sqlite_step_row()) { pid = column_int(st, 0); }
+        let _f = finalize(st);
+    }
+    let _c = db_close(db);
+    return pid;
 }
 
 // Run `cmd` in a worker's sandbox and collect its stdout, its stderr and
