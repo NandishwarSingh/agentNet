@@ -1,6 +1,8 @@
 SIMPLEC := .toolchain/simple/simplec
 
-.PHONY: all toolchain test clean
+PREFIX ?= $(HOME)/.local
+
+.PHONY: all toolchain test install clean
 all: build/agentNet
 
 toolchain:
@@ -13,6 +15,10 @@ build/agentNet: $(wildcard src/*.simp) toolchain/simple.ref | toolchain
 test: build/agentNet
 	@sh tests/run.sh
 	@sh tests/privacy/run.sh
+
+install: build/agentNet
+	mkdir -p $(PREFIX)/bin
+	cp build/agentNet $(PREFIX)/bin/agentNet
 
 clean:
 	rm -rf build

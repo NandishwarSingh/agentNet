@@ -1,0 +1,53 @@
+// The command line: usage text, output to stderr, and exit codes.
+//
+// Exit codes: 0 done, 1 the command failed, 2 bad usage, 3 the command
+// isn't built yet.
+
+import "../.toolchain/simple/lib/process.simp";
+
+fn version() -> str {
+    return "0.1.0";
+}
+
+fn usage() -> str {
+    return "usage: agentNet <command> [arguments]\n" +
+        "\n" +
+        "  up                    start the service and the boss session\n" +
+        "  down                  stop the service, the boss and every worker\n" +
+        "  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>]\n" +
+        "                        add a worker, or adopt an existing sandbox\n" +
+        "  rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)\n" +
+        "  ls                    workers and what they are doing\n" +
+        "  status                workers, tasks and the queue\n" +
+        "  logs <task>           a task's output so far\n" +
+        "  events                follow events that need the boss\n" +
+        "  help                  this text\n" +
+        "  version               print the version";
+}
+
+// Write a line to stderr, unbuffered.
+fn eprint(s: str) {
+    let _e = fd_write(2, s + "\n");
+}
+
+// Bad usage: say what was wrong, show the usage, exit 2.
+fn usage_error(msg: str) -> int {
+    eprint("agentNet: " + msg);
+    eprint(usage());
+    return 2;
+}
+
+// A command whose PLAN.md step isn't done yet.
+fn not_built(cmd: str, step: str) -> int {
+    eprint("agentNet " + cmd + ": not built yet (PLAN.md step " + step + ")");
+    return 3;
+}
+
+// Arguments after the command, as a list.
+fn cli_args() -> list str {
+    let mut out = list str;
+    for (i in 2..argc()) {
+        push(out, arg(i));
+    }
+    return out;
+}
