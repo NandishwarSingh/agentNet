@@ -96,8 +96,56 @@ fn when(ms: int) -> str {
     return utc_iso(ms);
 }
 
+// The keys of a JSON object, decoded, in order ("" list if it isn't one).
+fn object_keys(text: str) -> list str {
+    let mut out = list str;
+    let (nodes, root, e) = json_parse(text);
+    if (e != ok || json_kind(nodes, root) != json_kind_object()) { return out; }
+    let mut c = nodes[root].first_child;
+    while (c != -1) {
+        push(out, json_unescape(nodes[c].key));
+        c = nodes[c].next_sibling;
+    }
+    return out;
+}
+
+// Arguments a tool doesn't take. Its schema says additionalProperties is
+// false, but a client may send them anyway (a model guessing a name like
+// test_command for test), and quietly dropping one can change what the
+// task does: a task without its check, say. So they're refused, naming
+// what the tool does take.
+fn unknown_args(tool: str, args: str) -> str {
+    let tools = mcp_tools_list();
+    let mut schema_text = "";
+    for (i in 0..len(tools)) { if (tools[i].name == tool) { schema_text = tools[i].schema; } }
+    if (schema_text == "") { return ""; }
+    let (nodes, root, e) = json_parse(schema_text);
+    if (e != ok) { return ""; }
+    let props = json_get_key(nodes, root, "properties");
+    if (props < 0) { return ""; }
+    let mut known = list str;
+    let mut c = nodes[props].first_child;
+    while (c != -1) {
+        push(known, json_unescape(nodes[c].key));
+        c = nodes[c].next_sibling;
+    }
+    let given = object_keys(args);
+    let mut bad = list str;
+    for (i in 0..len(given)) {
+        let mut found = false;
+        for (k in 0..len(known)) { if (known[k] == given[i]) { found = true; } }
+        if (!found) { push(bad, given[i]); }
+    }
+    if (len(bad) == 0) { return ""; }
+    let mut takes = "no arguments";
+    if (len(known) > 0) { takes = str_join(known, ", "); }
+    return tool + " doesn't take " + str_join(bad, ", ") + "; it takes " + takes + ". Nothing was done.";
+}
+
 fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
     let tool = call.tool;
+    let bad = unknown_args(tool, call.args);
+    if (bad != "") { return bad, true; }
     if (tool == "worker_list") {
         let (ws, le) = worker_list(db);
         if (le != ok) { return le.msg, true; }
@@ -184,6 +232,7 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             else if (len(d) == 0) { out = out + "diff: no changes\n"; }
             else if (len(d) > 100000) { out = out + untrusted("diff (first 100000 bytes of " + str(len(d)) + "; all of it is in " + t.diff_path + ")", substr(d, 0, 100000)) + "\n"; }
             else { out = out + untrusted("diff", d) + "\n"; }
+            if (de == ok && len(d) > 0) { out = out + "diff file: " + t.diff_path + " (git apply it in the repo to merge the work)\n"; }
         }
         let (st, pe) = db_prepare(db, "SELECT at, kind, worker, detail FROM events WHERE task_id = ? ORDER BY id");
         if (pe == ok) {
