@@ -29,7 +29,8 @@ fn usage() -> str {
         "  verify <task>         check a done task's work again\n" +
         "  status                workers, tasks and the queue\n" +
         "  logs <task>           a task's output so far\n" +
-        "  events                follow events that need the boss\n" +
+        "  events [--since <id>] [--once]\n" +
+        "                        follow the events that need the boss, one line each\n" +
         "  mcp                   the boss's tools over MCP (stdin and stdout)\n" +
         "  help                  this text\n" +
         "  version               print the version";

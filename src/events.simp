@@ -1,0 +1,94 @@
+// agentNet events: one line per event that needs the boss, and silence
+// otherwise. The boss watches it with a single Monitor instead of checking
+// in on a timer.
+//
+// Lines are for: a task's check passed, failed or was skipped (no test
+// command), a task failed, a task needs input, and a worker went down.
+// Queued, running, done-before-checking, requeued and cancelled stay
+// quiet. Lines go straight to fd 1, unbuffered, so a pipe sees each one at
+// once.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "cli.simp";
+import "workers.simp";
+
+fn boss_kinds() -> str {
+    return "'verified', 'verify-failed', 'verify-skipped', 'failed', 'needs-input', 'worker-down'";
+}
+
+fn first_line(s: str) -> str {
+    let nl = str_find(s, "\n");
+    if (nl < 0) { return s; }
+    return substr(s, 0, nl);
+}
+
+fn event_line(at: int, kind: str, task_id: int, worker: str, detail: str) -> str {
+    let mut what = "";
+    if (kind == "verified") { what = "passed its check"; }
+    else if (kind == "verify-failed") { what = "failed its check: " + first_line(str_trim(substr(detail, 7, len(detail)))); }
+    else if (kind == "verify-skipped") { what = "is done but wasn't checked: " + first_line(str_trim(substr(detail, 8, len(detail)))); }
+    else if (kind == "failed") { what = "failed: " + first_line(detail); }
+    else if (kind == "needs-input") { what = "needs an answer: " + first_line(detail); }
+    else if (kind == "worker-down") { return utc_iso(at) + " worker " + worker + " is down: " + first_line(detail); }
+    else { what = kind + ": " + first_line(detail); }
+    let mut who = "";
+    if (worker != "") { who = " (" + worker + ")"; }
+    let line = utc_iso(at) + " task " + str(task_id) + who + " " + what;
+    if (len(line) > 300) { return substr(line, 0, 297) + "..."; }
+    return line;
+}
+
+fn latest_event(db: Db) -> int {
+    let (st, pe) = db_prepare(db, "SELECT coalesce(max(id), 0) FROM events");
+    if (pe != ok) { return 0; }
+    let (rc, _se) = step(st);
+    let mut n = 0;
+    if (rc == sqlite_step_row()) { n = column_int(st, 0); }
+    let _f = finalize(st);
+    return n;
+}
+
+// Print the boss's events after `after`; returns the last id seen.
+fn print_events(db: Db, after: int) -> int {
+    let mut last = after;
+    let (st, pe) = db_prepare(db, "SELECT id, at, kind, task_id, worker, detail FROM events WHERE id > ? AND kind IN (" + boss_kinds() + ") ORDER BY id");
+    if (pe != ok) { return last; }
+    let _b = bind_int(st, 1, after);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        last = column_int(st, 0);
+        let _w = fd_write(1, event_line(column_int(st, 1), column_text(st, 2), column_int(st, 3), column_text(st, 4), column_text(st, 5)) + "\n");
+    }
+    let _f = finalize(st);
+    // quiet kinds advance the position too
+    let latest = latest_event(db);
+    if (latest > last) { last = latest; }
+    return last;
+}
+
+// agentNet events [--since <id>] [--once]
+fn cmd_events(args: list str) -> int {
+    let mut since = -1;
+    let mut once = false;
+    let mut i = 0;
+    while (i < len(args)) {
+        if (args[i] == "--once") { once = true; i = i + 1; }
+        else if (args[i] == "--since" && i + 1 < len(args)) { since = int(args[i + 1]); i = i + 2; }
+        else { return usage_error("events [--since <event id>] [--once]"); }
+    }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet events: " + oe.msg); return 1; }
+    let mut last = since;
+    if (last < 0) { last = latest_event(db); }  // by default, only what happens from now on
+    last = print_events(db, last);
+    while (!once) {
+        sleep_ms(1000);
+        last = print_events(db, last);
+    }
+    let _c = db_close(db);
+    return 0;
+}

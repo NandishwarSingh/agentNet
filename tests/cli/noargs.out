@@ -18,7 +18,8 @@ usage: agentNet <command> [arguments]
   verify <task>         check a done task's work again
   status                workers, tasks and the queue
   logs <task>           a task's output so far
-  events                follow events that need the boss
+  events [--since <id>] [--once]
+                        follow the events that need the boss, one line each
   mcp                   the boss's tools over MCP (stdin and stdout)
   help                  this text
   version               print the version

@@ -5,6 +5,7 @@ import "workers.simp";
 import "task_cmds.simp";
 import "service.simp";
 import "mcp_server.simp";
+import "events.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -35,6 +36,6 @@ fn main() -> int {
     if (cmd == "ls") { return cmd_ls(args); }
     if (cmd == "status") { return not_built(cmd, "D2"); }
     if (cmd == "logs") { return not_built(cmd, "B1"); }
-    if (cmd == "events") { return not_built(cmd, "B6"); }
+    if (cmd == "events") { return cmd_events(args); }
     return usage_error("unknown command: " + cmd);
 }
