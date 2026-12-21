@@ -22,6 +22,7 @@ fn main() -> int {
     if (cmd == "up") { return cmd_up(args); }
     if (cmd == "down") { return cmd_down(args); }
     if (cmd == "serve") { return cmd_serve(args); }
+    if (cmd == "verify") { return cmd_verify(args); }
     if (cmd == "add") { return cmd_add(args); }
     if (cmd == "exec") { return cmd_exec(args); }
     if (cmd == "run") { return cmd_run(args); }

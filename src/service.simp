@@ -23,6 +23,8 @@ import "tasks.simp";
 import "workers.simp";
 import "runner.simp";
 import "workspace.simp";
+import "verify.simp";
+import "jobs.simp";
 
 extern fn getpid() -> i32;
 
@@ -137,6 +139,44 @@ fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
     slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + to + " (" + detail + ")");
 }
 
+// Start checking a done task, or record why it isn't checked.
+fn begin_verify(db: Db, dir: str, verifies_in: list Verify, id: int) -> list Verify {
+    let mut verifies = verifies_in;
+    let (t, found, ge) = task_get(db, id);
+    if (ge != ok || !found || t.state != "done") { return verifies; }
+    if (t.test_cmd == "") {
+        verify_record(db, dir, id, "skipped: the task has no test command", "");
+        return verifies;
+    }
+    if (t.diff_path == "") {
+        verify_record(db, dir, id, "failed: the worker's changes weren't collected", "");
+        return verifies;
+    }
+    let (v, se) = verify_start(dir, t);
+    if (se != ok) {
+        verify_record(db, dir, id, "failed: couldn't start the check: " + se.msg, "");
+        slog(dir, "task " + str(id) + ": couldn't start the check: " + se.msg);
+        return verifies;
+    }
+    push(verifies, v);
+    slog(dir, "task " + str(id) + ": checking with " + t.test_cmd);
+    return verifies;
+}
+
+// Done tasks whose check never finished (the service stopped first).
+fn unverified(db: Db) -> list int {
+    let mut ids = list int;
+    let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'done' AND verify = '' ORDER BY id");
+    if (pe != ok) { return ids; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(ids, column_int(st, 0));
+    }
+    let _f = finalize(st);
+    return ids;
+}
+
 // Give each idle, logged-in worker its next task.
 fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
     let mut active = active_in;
@@ -180,6 +220,14 @@ fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
         slog(dir, "task " + str(t.id) + " started on " + w.name);
     }
     return active;
+}
+
+// Stop every check; they run again at the next start.
+fn stop_verifies(verifies: list Verify) {
+    for (k in 0..len(verifies)) {
+        let _s = job_stop(verifies[k].job, 9);
+        let (_j, _c) = job_finish(verifies[k].job);
+    }
 }
 
 // Stop every run, give their tasks back to the queue.
@@ -227,35 +275,66 @@ fn cmd_serve(args: list str) -> int {
     slog(dir, "service started, pid " + str(my_pid()) + "; requeued " + str(n) + " task(s) left running");
     if (re != ok) { slog(dir, "requeue: " + re.msg); }
     let mut active = list Active;
+    let mut verifies = list Verify;
+    let pending = unverified(db);
+    for (k in 0..len(pending)) { verifies = begin_verify(db, dir, verifies, pending[k]); }
     let mut stop = 0;
     while (stop == 0) {
         active = assign(db, dir, active);
-        if (len(active) == 0) {
+        let mut fds = list int;
+        for (k in 0..len(active)) {
+            push(fds, active[k].h.out_fd);
+            push(fds, active[k].h.err_fd);
+        }
+        for (k in 0..len(verifies)) {
+            push(fds, verifies[k].job.out_fd);
+            push(fds, verifies[k].job.err_fd);
+        }
+        let mut rev = list int;
+        let mut pe = ok;
+        if (len(fds) == 0) {
             sleep_ms(500);
         } else {
-            let mut fds = list int;
-            for (k in 0..len(active)) {
-                push(fds, active[k].h.out_fd);
-                push(fds, active[k].h.err_fd);
-            }
-            let (rev, pe) = poll_fds(fds, 500);
+            let (r0, e0) = poll_fds(fds, 500);
+            rev = r0;
+            pe = e0;
             if (pe != ok) { slog(dir, "poll: " + pe.msg); sleep_ms(500); }
-            let mut still = list Active;
-            for (k in 0..len(active)) {
-                let mut a = active[k];
-                if (pe == ok) { a.h = run_step(a.h, rev[2 * k], rev[2 * k + 1]); }
-                if (!run_open(a.h) || run_late(a.h)) {
-                    let r = run_finish(a.h);
-                    finish_task(db, dir, a, r);
-                } else {
-                    push(still, a);
-                }
-            }
-            active = still;
         }
+        let mut still = list Active;
+        for (k in 0..len(active)) {
+            let mut a = active[k];
+            if (len(rev) > 0 && pe == ok) { a.h = run_step(a.h, rev[2 * k], rev[2 * k + 1]); }
+            if (!run_open(a.h) || run_late(a.h)) {
+                let r = run_finish(a.h);
+                finish_task(db, dir, a, r);
+                if (r.outcome == "done") { verifies = begin_verify(db, dir, verifies, a.task_id); }
+            } else {
+                push(still, a);
+            }
+        }
+        let base = 2 * len(active);
+        let mut vstill = list Verify;
+        for (k in 0..len(verifies)) {
+            let mut v = verifies[k];
+            // checks started this round aren't in rev yet
+            if (len(rev) > base + 2 * k + 1 && pe == ok) { v.job = job_step(v.job, rev[base + 2 * k], rev[base + 2 * k + 1]); }
+            if (!job_open(v.job) || job_late(v.job)) {
+                let (v2, going) = verify_advance(db, dir, v);
+                if (going) { push(vstill, v2); }
+                else {
+                    let (t, _f, _e) = task_get(db, v.task_id);
+                    slog(dir, "task " + str(v.task_id) + ": " + str_trim(substr(t.verify, 0, 200)));
+                }
+            } else {
+                push(vstill, v);
+            }
+        }
+        active = still;
+        verifies = vstill;
         let (sig, se) = signal_take(held);
         if (se == ok) { stop = sig; }
     }
+    stop_verifies(verifies);
     slog(dir, "stopping on signal " + str(stop) + " with " + str(len(active)) + " task(s) running");
     stop_all(db, dir, active);
     service_release(db);
@@ -356,5 +435,22 @@ fn cmd_down(args: list str) -> int {
     }
     let _c = db_close(db);
     eprint("agentNet down: pid " + str(pid) + " is still running after 20 s");
+    return 1;
+}
+
+// agentNet verify <task>: check a done task's work now and print the verdict.
+fn cmd_verify(args: list str) -> int {
+    if (len(args) != 1) { return usage_error("verify <task>"); }
+    let id = int(args[0]);
+    if (id <= 0) { return usage_error("verify: not a task number: " + args[0]); }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet verify: " + oe.msg); return 1; }
+    let (t, found, ge) = task_get(db, id);
+    if (ge != ok || !found) { eprint("agentNet verify: no task " + str(id)); let _c = db_close(db); return 1; }
+    if (t.diff_path == "") { eprint("agentNet verify: task " + str(id) + " has no collected changes"); let _c = db_close(db); return 1; }
+    let verdict = verify_now(db, dir, t);
+    let _c = db_close(db);
+    print(verdict);
+    if (str_starts_with(verdict, "passed")) { return 0; }
     return 1;
 }

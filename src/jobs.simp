@@ -1,0 +1,88 @@
+// Commands in a sandbox that the service watches without blocking: start
+// one, feed it whenever poll says its pipes are ready, and finish it once
+// both pipes have closed or it's late. box_run_reading in workers.simp is
+// the blocking version of the same thing.
+
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/poll.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "sandbox.simp";
+
+struct Job {
+    pid: int,
+    out_fd: int,
+    err_fd: int,
+    out: str,
+    err: str,
+    deadline: int,
+    started: bool,
+}
+
+fn job_none() -> Job {
+    return Job { pid: -1, out_fd: -1, err_fd: -1, out: "", err: "", deadline: 0, started: false };
+}
+
+fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (Job, error) {
+    let mut j = job_none();
+    let (sargs, ae) = box_args_reading(home, port_lo, extra_read, cmd);
+    if (ae != ok) { return j, ae; }
+    let mut o = proc_opts();
+    o.stderr_pipe = true;
+    o.new_group = true;
+    let cde = change_dir(home);
+    if (cde != ok) { return j, cde; }
+    let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), o);
+    if (se != ok) { return j, se; }
+    let _a = fd_close(p.stdin);
+    let _b = fd_close(p.cdp_in);
+    let _c = fd_close(p.cdp_out);
+    j.pid = p.pid;
+    j.out_fd = p.stdout;
+    j.err_fd = p.stderr;
+    j.deadline = now_ms() + limit_ms;
+    j.started = true;
+    return j, ok;
+}
+
+fn job_open(j: Job) -> bool { return j.out_fd >= 0 || j.err_fd >= 0; }
+fn job_late(j: Job) -> bool { return j.started && now_ms() >= j.deadline; }
+
+// Keep at most the last `max` bytes of what a job printed.
+fn keep_tail(s: str, max: int) -> str {
+    if (len(s) <= max) { return s; }
+    return substr(s, len(s) - max, len(s));
+}
+
+fn job_step(j_in: Job, rev_out: int, rev_err: int) -> Job {
+    let mut j = j_in;
+    if (j.out_fd >= 0 && poll_ready(rev_out)) {
+        let (chunk, re) = fd_read(j.out_fd, 65536);
+        if (re != ok || len(chunk) == 0) { let _x = fd_close(j.out_fd); j.out_fd = -1; }
+        else { j.out = keep_tail(j.out + chunk, 1048576); }
+    }
+    if (j.err_fd >= 0 && poll_ready(rev_err)) {
+        let (chunk, re) = fd_read(j.err_fd, 65536);
+        if (re != ok || len(chunk) == 0) { let _y = fd_close(j.err_fd); j.err_fd = -1; }
+        else { j.err = keep_tail(j.err + chunk, 1048576); }
+    }
+    return j;
+}
+
+fn job_stop(j: Job, signal: int) -> error {
+    if (!j.started || j.pid <= 0) { return ok; }
+    return proc_kill_group(j.pid, signal);
+}
+
+// Wait for the job and return its exit code (-1 when it was late and got
+// killed).
+fn job_finish(j_in: Job) -> (Job, int) {
+    let mut j = j_in;
+    let late = job_late(j) && job_open(j);
+    if (late) { let _k = job_stop(j, 9); }
+    if (j.out_fd >= 0) { let _a = fd_close(j.out_fd); j.out_fd = -1; }
+    if (j.err_fd >= 0) { let _b = fd_close(j.err_fd); j.err_fd = -1; }
+    if (!j.started) { return j, -1; }
+    let (code, _we) = proc_wait(j.pid);
+    if (late) { return j, -1; }
+    return j, code;
+}

@@ -1,0 +1,161 @@
+// agentNet checks a task's work itself (PLAN.md B4): the diff is applied to
+// a fresh clone at the task's base and the task's test command runs there,
+// in the verifier's own sandbox, which has no logins and its own test
+// ports. Two jobs: prepare (clone and apply) and test. A diff that doesn't
+// apply, a failing test and a timeout all end as failed, with the last
+// lines of the output.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/poll.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "sandbox.simp";
+import "jobs.simp";
+import "tasks.simp";
+
+struct Verify {
+    task_id: int,
+    stage: str,     // prepare, test
+    job: Job,
+    t: Task,
+    home: str,
+    vrepo: str,
+}
+
+fn verify_home(dir: str) -> (str, error) {
+    let want = dir + "/verify";
+    let ce = box_create(want);
+    if (ce != ok) { return "", ce; }
+    let (h, re) = real_path(want);
+    return h, re;
+}
+
+fn last_lines(s: str, n: int) -> str {
+    let (lines, _se) = str_split(str_trim(s), "\n");
+    let mut start = len(lines) - n;
+    if (start < 0) { start = 0; }
+    let mut out = list str;
+    for (i in start..len(lines)) { push(out, lines[i]); }
+    return str_join(out, "\n");
+}
+
+// Record the verdict on the task, with an event the boss will see.
+fn verify_record(db: Db, dir: str, id: int, verdict: str, log: str) {
+    let mut v = verdict;
+    if (len(v) > 4000) { v = substr(v, 0, 4000); }
+    let _w = write_file(dir + "/tasks/" + str(id) + "/verify.log", log);
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET verify = ? WHERE id = ?");
+    if (pe == ok) {
+        let _1 = bind_text(st, 1, v);
+        let _2 = bind_int(st, 2, id);
+        let (_rc, _se) = step(st);
+        let _f = finalize(st);
+    }
+    let mut kind = "verify-failed";
+    if (str_starts_with(v, "passed")) { kind = "verified"; }
+    if (str_starts_with(v, "skipped")) { kind = "verify-skipped"; }
+    let _e = event_add(db, kind, id, "", v);
+}
+
+// Start checking task t. Fails at once only if the job can't start.
+fn verify_start(dir: str, t: Task) -> (Verify, error) {
+    let mut v = Verify { task_id: t.id, stage: "prepare", job: job_none(), t: t, home: "", vrepo: "" };
+    let (home, he) = verify_home(dir);
+    if (he != ok) { return v, he; }
+    v.home = home;
+    v.vrepo = home + "/runs/" + str(t.id);
+    let (tdir, te) = real_path(dir + "/tasks/" + str(t.id));
+    if (te != ok) { return v, te; }
+    let mut cmd = list str;
+    push(cmd, "/bin/sh");
+    push(cmd, "-c");
+    push(cmd, "set -e; rm -rf \"$1\"; mkdir -p \"$1\"; " +
+        "git clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"; cd \"$1\"; " +
+        "git -c advice.detachedHead=false checkout --quiet --detach \"$3\"; " +
+        "if [ -s \"$4\" ]; then git apply --index --whitespace=nowarn \"$4\" || exit 101; fi");
+    push(cmd, "sh");
+    push(cmd, v.vrepo);
+    push(cmd, t.repo);
+    push(cmd, t.base);
+    push(cmd, tdir + "/changes.diff");
+    let mut reads = list str;
+    push(reads, t.repo);
+    push(reads, tdir);
+    let (j, je) = job_start(home, verify_port_lo(), "verifier", reads, cmd, 600000);
+    if (je != ok) { return v, je; }
+    v.job = j;
+    return v, ok;
+}
+
+// Call when v's job is done (or late). Moves on to the test, or records
+// the verdict. Returns the updated check and whether it's still going.
+fn verify_advance(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
+    let mut v = v_in;
+    let (j, code) = job_finish(v.job);
+    v.job = j;
+    let output = j.out + j.err;
+    if (v.stage == "prepare") {
+        if (code == 101) {
+            verify_record(db, dir, v.task_id, "failed: the diff doesn't apply to " + substr(v.t.base, 0, 12) + "\n" + last_lines(j.err, 10), output);
+            return v, false;
+        }
+        if (code != 0) {
+            verify_record(db, dir, v.task_id, "failed: couldn't set up the check (exit " + str(code) + ")\n" + last_lines(j.err, 10), output);
+            return v, false;
+        }
+        let mut cmd = list str;
+        push(cmd, "/bin/sh");
+        push(cmd, "-c");
+        push(cmd, "cd \"$1\" && eval \"$2\"");
+        push(cmd, "sh");
+        push(cmd, v.vrepo);
+        push(cmd, v.t.test_cmd);
+        let (tj, te) = job_start(v.home, verify_port_lo(), "verifier", list str, cmd, 1200000);
+        if (te != ok) {
+            verify_record(db, dir, v.task_id, "failed: couldn't start the test: " + te.msg, output);
+            return v, false;
+        }
+        v.stage = "test";
+        v.job = tj;
+        return v, true;
+    }
+    if (code == 0) {
+        verify_record(db, dir, v.task_id, "passed: " + v.t.test_cmd, output);
+    } else if (code == -1) {
+        verify_record(db, dir, v.task_id, "failed: the test timed out after 20 min\n" + last_lines(output, 20), output);
+    } else {
+        verify_record(db, dir, v.task_id, "failed: " + v.t.test_cmd + " exited " + str(code) + "\n" + last_lines(output, 20), output);
+    }
+    return v, false;
+}
+
+// Check task t now and wait for the verdict (agentNet verify).
+fn verify_now(db: Db, dir: str, t: Task) -> str {
+    if (t.test_cmd == "") {
+        verify_record(db, dir, t.id, "skipped: the task has no test command", "");
+        return "skipped: the task has no test command";
+    }
+    let (v0, se) = verify_start(dir, t);
+    if (se != ok) {
+        verify_record(db, dir, t.id, "failed: couldn't start the check: " + se.msg, "");
+        return "failed: couldn't start the check: " + se.msg;
+    }
+    let mut v = v0;
+    let mut going = true;
+    while (going) {
+        while (job_open(v.job) && !job_late(v.job)) {
+            let mut fds = list int;
+            push(fds, v.job.out_fd);
+            push(fds, v.job.err_fd);
+            let (rev, pe) = poll_fds(fds, 1000);
+            if (pe != ok) { break; }
+            v.job = job_step(v.job, rev[0], rev[1]);
+        }
+        let (v2, still) = verify_advance(db, dir, v);
+        v = v2;
+        going = still;
+    }
+    let (t2, _f, _e) = task_get(db, t.id);
+    return t2.verify;
+}

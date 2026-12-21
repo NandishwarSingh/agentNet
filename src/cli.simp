@@ -26,6 +26,7 @@ fn usage() -> str {
         "                        queue a task\n" +
         "  tasks [--state <state>]  the tasks and where each stands\n" +
         "  cancel <task>         cancel a task\n" +
+        "  verify <task>         check a done task's work again\n" +
         "  status                workers, tasks and the queue\n" +
         "  logs <task>           a task's output so far\n" +
         "  events                follow events that need the boss\n" +

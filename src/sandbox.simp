@@ -12,7 +12,9 @@ import "../build/gen/profiles.simp";
 
 fn port_block_size() -> int { return 20; }
 fn first_test_port() -> int { return 47800; }
-fn last_test_port() -> int { return 48999; }
+// Workers get blocks up to 48979; 48980-48999 is the verifier's (B4).
+fn last_test_port() -> int { return 48979; }
+fn verify_port_lo() -> int { return 48980; }
 
 // Worker names: letters, digits, dot, dash and underscore, 1 to 32 long,
 // starting with a letter or digit.

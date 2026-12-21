@@ -35,6 +35,8 @@ case "$prompt" in
            echo "a new file" > added.txt
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;
+    good*) echo "good" >> README.md; cat "$f/simple.ndjson" ;;
+    bad*) echo "bad" >> README.md; cat "$f/simple.ndjson" ;;
     readsrc*) cat "$(cat "$HOME/source-path")/README.md" > "$HOME/read-source.out" 2>&1 && echo read > "$HOME/read-source.result" || echo denied > "$HOME/read-source.result"
               cat "$f/simple.ndjson" ;;
     *) echo "fake command-code: no recording for: $prompt" >&2; exit 2 ;;
