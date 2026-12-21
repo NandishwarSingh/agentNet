@@ -12,6 +12,7 @@ build/agentNet: $(wildcard src/*.simp) toolchain/simple.ref | toolchain
 
 test: build/agentNet
 	@sh tests/run.sh
+	@sh tests/privacy/run.sh
 
 clean:
 	rm -rf build
