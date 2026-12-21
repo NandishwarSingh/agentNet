@@ -21,9 +21,13 @@ test: build/agentNet
 	@sh tests/scenarios/run.sh
 	@sh tests/privacy/run.sh
 
+# Copy to a new file and rename it over the old one: copying straight over
+# a binary that has run keeps its inode, and macOS then kills the new
+# contents for not matching the code signature it cached.
 install: build/agentNet
 	mkdir -p $(PREFIX)/bin
-	cp build/agentNet $(PREFIX)/bin/agentNet
+	cp build/agentNet $(PREFIX)/bin/.agentNet.new
+	mv -f $(PREFIX)/bin/.agentNet.new $(PREFIX)/bin/agentNet
 
 clean:
 	rm -rf build
