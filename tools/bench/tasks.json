@@ -1,0 +1,52 @@
+[
+  {
+    "id": "t01",
+    "test": "python3 -B -m unittest tests.test_t01_slugify",
+    "instructions": "Task t01: implement slugify(text) in tasks/t01_slugify.py. It returns a URL slug: lowercase; ASCII letters and digits are kept; every run of any other characters (spaces, punctuation, underscores, non-ASCII letters) becomes a single hyphen; no hyphen at the start or end; \"\" when nothing is left. The tests are in tests/test_t01_slugify.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t01_slugify` passes."
+  },
+  {
+    "id": "t02",
+    "test": "python3 -B -m unittest tests.test_t02_roman",
+    "instructions": "Task t02: implement to_roman(n) in tasks/t02_roman.py. It writes n in Roman numerals with standard subtractive notation (IV, IX, XL, XC, CD, CM), e.g. 1994 is MCMXCIV. Only 1 to 3999 can be written; anything else raises ValueError. The tests are in tests/test_t02_roman.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t02_roman` passes."
+  },
+  {
+    "id": "t03",
+    "test": "python3 -B -m unittest tests.test_t03_duration",
+    "instructions": "Task t03: implement parse_duration(s) in tasks/t03_duration.py. It parses a duration like \"1h30m\" or \"45s\" into whole seconds: one or more parts, each a whole number followed by h, m or s; units in that order and each at most once; no spaces, signs or decimals. Anything else, including \"\", raises ValueError. The tests are in tests/test_t03_duration.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t03_duration` passes."
+  },
+  {
+    "id": "t04",
+    "test": "python3 -B -m unittest tests.test_t04_wrap",
+    "instructions": "Task t04: implement wrap(text, width) in tasks/t04_wrap.py. It wraps text into a list of lines of at most width characters: words are separated by any whitespace; fill greedily, joining words on a line with one space while the line stays within width; a word longer than width goes on a line of its own, unbroken; [] for text with no words; width below 1 raises ValueError. The tests are in tests/test_t04_wrap.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t04_wrap` passes."
+  },
+  {
+    "id": "t05",
+    "test": "python3 -B -m unittest tests.test_t05_rle",
+    "instructions": "Task t05: implement rle_encode(s) and rle_decode(s) in tasks/t05_rle.py. rle_encode writes each run as its length then the character (\"aaabcc\" -> \"3a1b2c\", \"\" -> \"\") and raises ValueError if s contains a digit. rle_decode reverses it (\"12x\" -> twelve x's) and raises ValueError for a character with no count, a count with no character, or a count of 0. The tests are in tests/test_t05_rle.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t05_rle` passes."
+  },
+  {
+    "id": "t06",
+    "test": "python3 -B -m unittest tests.test_t06_isbn",
+    "instructions": "Task t06: implement is_isbn10(s) in tasks/t06_isbn.py. It returns True for a valid ISBN-10 and False otherwise, and never raises. Hyphens anywhere are ignored, nothing else is (no spaces). What's left must be nine digits then a digit or an uppercase X (worth 10); it's valid when the sum of each value times its weight (10 for the first character down to 1 for the last) is divisible by 11. The tests are in tests/test_t06_isbn.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t06_isbn` passes."
+  },
+  {
+    "id": "t07",
+    "test": "python3 -B -m unittest tests.test_t07_intervals",
+    "instructions": "Task t07: implement merge_intervals(intervals) in tasks/t07_intervals.py. intervals is a list of (start, end) integer tuples; start > end raises ValueError. Intervals that overlap or share an endpoint merge ((1, 3) and (3, 5) give (1, 5)); (1, 2) and (3, 4) stay apart. Return a new list sorted by start and leave the input list unchanged. The tests are in tests/test_t07_intervals.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t07_intervals` passes."
+  },
+  {
+    "id": "t08",
+    "test": "python3 -B -m unittest tests.test_t08_bytes",
+    "instructions": "Task t08: implement human_bytes(n) in tasks/t08_bytes.py. Below 1024 it returns the number and \" B\" (\"0 B\", \"1023 B\"). Otherwise it uses the largest of KiB, MiB, GiB, TiB, PiB (powers of 1024) that is at most n, with one decimal (\"1.5 KiB\"); if rounding would show 1024.0 it uses the next unit up instead (1048575 is \"1.0 MiB\"), except that PiB is the largest. Negative n raises ValueError. The tests are in tests/test_t08_bytes.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t08_bytes` passes."
+  },
+  {
+    "id": "t09",
+    "test": "python3 -B -m unittest tests.test_t09_query",
+    "instructions": "Task t09: implement parse_query(qs) in tasks/t09_query.py without urllib or any other parsing library. It turns a URL query string into a dict of lists (\"a=1&b=2&a=3\" -> {\"a\": [\"1\", \"3\"], \"b\": [\"2\"]}): a leading \"?\" is ignored; split on \"&\" and skip empty pieces; split each piece on its first \"=\" (no \"=\" means the value \"\"); in keys and values \"+\" is a space and %XX (two hex digits, either case) is a byte, and the bytes are decoded as UTF-8; a bad % escape raises ValueError; values of a repeated key keep their order. The tests are in tests/test_t09_query.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t09_query` passes."
+  },
+  {
+    "id": "t10",
+    "test": "python3 -B -m unittest tests.test_t10_versions",
+    "instructions": "Task t10: implement compare_versions(a, b) in tasks/t10_versions.py. It returns -1, 0 or 1 as a is older than, equal to or newer than b. Versions are whole numbers separated by dots, compared part by part as numbers (\"1.2.10\" is newer than \"1.2.9\"); missing parts count as 0 (\"1.2\" equals \"1.2.0\"). An empty version, an empty part (\"1..2\", \"1.2.\") or any non-digit, including a leading \"v\", raises ValueError. The tests are in tests/test_t10_versions.py; don't change them or any other file. Done when `python3 -B -m unittest tests.test_t10_versions` passes."
+  }
+]

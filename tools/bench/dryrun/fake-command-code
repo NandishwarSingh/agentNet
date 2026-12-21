@@ -1,0 +1,32 @@
+#!/bin/sh
+# The dry run's stand-in for command-code -p ... --output-format json. It
+# does a bench task by copying in its reference solution from
+# $HOME/fixtures/solutions, then prints a result the way Command Code does.
+#
+# The task is the tNN_name file the prompt names. A follow-up's prompt may
+# only hold the boss's reply; then it's the file that still carries the
+# first-try marker. A task listed in $HOME/fixtures/wrong-first gets a
+# first try that doesn't pass its tests, so the boss has one to send back.
+printf '%s\n' "$@" > "$HOME/last-args"
+f="$HOME/fixtures"
+prompt="$2"
+marker="dry-run first try"
+name=$(printf '%s' "$prompt" | grep -o 't[0-9][0-9]_[a-z]*' | head -1)
+if [ -z "$name" ]; then
+    name=$(grep -l "$marker" tasks/t[0-9][0-9]_*.py 2>/dev/null | head -1 | sed 's|.*/||; s|\.py$||')
+fi
+if [ -z "$name" ] || [ ! -f "$f/solutions/$name.py" ]; then
+    echo "dry-run worker: no bench task in the prompt" >&2
+    exit 2
+fi
+id=${name%%_*}
+sleep "$(cat "$f/work-seconds" 2>/dev/null || echo 2)"
+if grep -qx "$id" "$f/wrong-first" 2>/dev/null && ! grep -q "$marker" "tasks/$name.py"; then
+    printf '# %s: not done yet\n' "$marker" >> "tasks/$name.py"
+    text="Started $id in tasks/$name.py but ran out of time; it isn't implemented yet."
+else
+    cp "$f/solutions/$name.py" "tasks/$name.py"
+    text="Implemented $id in tasks/$name.py; make $id passes."
+fi
+printf '{"type":"event","event":{"type":"run_start","sessionId":"dryrun-%s"}}\n' "$id"
+printf '{"type":"result","subtype":"success","sessionId":"dryrun-%s","stopReason":"end_turn","usage":{"inputTokens":1000,"outputTokens":50,"cacheReadTokens":0,"cacheWriteTokens":0},"durationMs":2000,"finalText":"%s"}\n' "$id" "$text"
