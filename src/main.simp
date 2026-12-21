@@ -1,6 +1,7 @@
 // agentNet: a Claude Code boss and Command Code workers on one Mac.
 
 import "cli.simp";
+import "workers.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -18,7 +19,8 @@ fn main() -> int {
     }
     if (cmd == "up") { return not_built(cmd, "B7"); }
     if (cmd == "down") { return not_built(cmd, "B7"); }
-    if (cmd == "add") { return not_built(cmd, "A11"); }
+    if (cmd == "add") { return cmd_add(args); }
+    if (cmd == "exec") { return cmd_exec(args); }
     if (cmd == "rm") { return not_built(cmd, "A11"); }
     if (cmd == "ls") { return not_built(cmd, "A11"); }
     if (cmd == "status") { return not_built(cmd, "D2"); }

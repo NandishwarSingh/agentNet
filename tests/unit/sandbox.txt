@@ -1,0 +1,25 @@
+name w1: true
+name cc-agent: true
+name a.b_c: true
+name W9: true
+name []: false
+name [-w]: false
+name [.hidden]: false
+name [has space]: false
+name [a/b]: false
+name [x;rm]: false
+name [123456789012345678901234567890123]: false
+parent of /a/b/c: /a/b
+parent of /a/b/c/: /a/b
+parent of /a: /
+policy built: true
+lookup for /private/tmp/x/boxes: true
+no lookup for the home itself: true
+first port 47820: true
+last port 47839: true
+not 47840: true
+refused unsafe path 0: true
+refused unsafe path 1: true
+refused unsafe path 2: true
+refused unsafe path 3: true
+refused unsafe path 4: true

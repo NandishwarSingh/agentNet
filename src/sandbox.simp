@@ -1,0 +1,126 @@
+// Worker sandboxes: a home folder per worker, and the macOS sandbox that a
+// worker's commands run in (profiles/*.sb, embedded at build time).
+//
+// A worker can read the system and its own home, write only its own home,
+// and reach the network outside this Mac plus its own block of 20 test
+// ports on localhost. Everything else, including other workers' homes, the
+// user's home and agentNet's state, is denied by the profile.
+
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "../build/gen/profiles.simp";
+
+fn port_block_size() -> int { return 20; }
+fn first_test_port() -> int { return 47800; }
+fn last_test_port() -> int { return 48999; }
+
+// Worker names: letters, digits, dot, dash and underscore, 1 to 32 long,
+// starting with a letter or digit.
+fn valid_worker_name(n: str) -> bool {
+    if (len(n) == 0 || len(n) > 32) { return false; }
+    for (i in 0..len(n)) {
+        let c = n[i];
+        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!alnum) {
+            if (i == 0) { return false; }
+            if (c != '.' && c != '-' && c != '_') { return false; }
+        }
+    }
+    return true;
+}
+
+fn parent_dir(path: str) -> str {
+    let mut i = len(path) - 1;
+    while (i > 0 && path[i] == '/') { i = i - 1; }
+    while (i > 0 && path[i] != '/') { i = i - 1; }
+    if (i <= 0) { return "/"; }
+    return substr(path, 0, i);
+}
+
+// Make a new worker home with the folders a shell and the tools expect.
+fn box_create(home: str) -> error {
+    let e1 = mkdir_p(home + "/.local/bin");
+    if (e1 != ok) { return e1; }
+    let e2 = mkdir_p(home + "/.tmp");
+    if (e2 != ok) { return e2; }
+    if (!path_exists(home + "/.zshenv")) {
+        let e3 = write_file(home + "/.zshenv", "setopt NO_BG_NICE\n");
+        if (e3 != ok) { return e3; }
+    }
+    return ok;
+}
+
+// A path is written into the policy as a quoted string, so it may not hold
+// a quote, a backslash or a control character.
+fn policy_safe_path(path: str) -> bool {
+    if (len(path) == 0 || path[0] != '/') { return false; }
+    for (i in 0..len(path)) {
+        let c = path[i];
+        if (c == '"' || c == '\\' || c < 32 || c == 127) { return false; }
+    }
+    return true;
+}
+
+// The full sandbox policy for a worker living in `home` (a real path) whose
+// test ports start at port_lo: the profiles, a lookup-only rule for each
+// folder above the home, and the worker's ports.
+fn box_policy(home: str, port_lo: int) -> (str, error) {
+    if (!policy_safe_path(home)) {
+        return "", fail("sandbox home path can't be used in a policy: " + home);
+    }
+    let mut lookups = "\n; The folders above this worker's home, by name only.\n";
+    let mut i = 1;
+    while (i < len(home)) {
+        if (home[i] == '/') {
+            lookups = lookups + "(allow file-read-metadata (literal \"" + substr(home, 0, i) + "\"))\n";
+        }
+        i = i + 1;
+    }
+    let mut ports = "\n; This worker's test ports.\n";
+    for (p in port_lo..port_lo + port_block_size()) {
+        ports = ports + "(allow network-outbound (remote ip \"localhost:" + str(p) + "\"))\n";
+    }
+    return profile_worker() + lookups + profile_network() + ports, ok;
+}
+
+// The environment a worker's commands get: nothing inherited except a few
+// terminal settings.
+fn box_env(name: str, home: str, port_lo: int) -> list str {
+    let (user, _hu) = env("USER");
+    let (term, has_term) = env("TERM");
+    let (lang, has_lang) = env("LANG");
+    let mut e = list str;
+    push(e, "HOME=" + home);
+    push(e, "USER=" + user);
+    push(e, "LOGNAME=" + user);
+    push(e, "SHELL=/bin/zsh");
+    if (has_term) { push(e, "TERM=" + term); } else { push(e, "TERM=xterm-256color"); }
+    if (has_lang) { push(e, "LANG=" + lang); } else { push(e, "LANG=en_US.UTF-8"); }
+    push(e, "PATH=" + home + "/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    push(e, "TMPDIR=" + home + "/.tmp/");
+    push(e, "GIT_CEILING_DIRECTORIES=" + parent_dir(home));
+    push(e, "AGENTNET_WORKER=" + name);
+    push(e, "TEST_PORT_LO=" + str(port_lo));
+    push(e, "TEST_PORT_HI=" + str(port_lo + port_block_size() - 1));
+    return e;
+}
+
+// sandbox-exec's arguments to run `cmd` in the worker's sandbox, starting
+// in its home. `home` must already be a real path.
+fn box_args(home: str, port_lo: int, cmd: list str) -> (list str, error) {
+    let mut a = list str;
+    let (policy, pe) = box_policy(home, port_lo);
+    if (pe != ok) { return a, pe; }
+    push(a, "-p");
+    push(a, policy);
+    push(a, "-D");
+    push(a, "BOX=" + home);
+    push(a, "/bin/sh");
+    push(a, "-c");
+    push(a, "cd \"$HOME\" && exec \"$@\"");
+    push(a, "sh");
+    for (i in 0..len(cmd)) { push(a, cmd[i]); }
+    return a, ok;
+}
+
+fn sandbox_exec_path() -> str { return "/usr/bin/sandbox-exec"; }

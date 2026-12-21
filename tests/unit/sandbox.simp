@@ -1,0 +1,30 @@
+// Worker names, paths that can go into a sandbox policy, and the policy's
+// generated rules.
+import "../../src/sandbox.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn main() -> int {
+    let good = ["w1", "cc-agent", "a.b_c", "W9"];
+    let bad = ["", "-w", ".hidden", "has space", "a/b", "x;rm", "123456789012345678901234567890123"];
+    for (i in 0..len(good)) { print("name " + good[i] + ": " + str(valid_worker_name(good[i]))); }
+    for (i in 0..len(bad)) { print("name [" + bad[i] + "]: " + str(valid_worker_name(bad[i]))); }
+
+    print("parent of /a/b/c: " + parent_dir("/a/b/c"));
+    print("parent of /a/b/c/: " + parent_dir("/a/b/c/"));
+    print("parent of /a: " + parent_dir("/a"));
+
+    let (pol, pe) = box_policy("/private/tmp/x/boxes/w1", 47820);
+    print("policy built: " + str(pe == ok));
+    print("lookup for /private/tmp/x/boxes: " + str(str_contains(pol, "(allow file-read-metadata (literal \"/private/tmp/x/boxes\"))")));
+    print("no lookup for the home itself: " + str(!str_contains(pol, "(literal \"/private/tmp/x/boxes/w1\"))")));
+    print("first port 47820: " + str(str_contains(pol, "localhost:47820\"")));
+    print("last port 47839: " + str(str_contains(pol, "localhost:47839\"")));
+    print("not 47840: " + str(!str_contains(pol, "localhost:47840\"")));
+
+    let unsafe_paths = ["relative/path", "/tmp/a\"b", "/tmp/a\\b", "/tmp/a\nb", ""];
+    for (i in 0..len(unsafe_paths)) {
+        let (_p, e) = box_policy(unsafe_paths[i], 47800);
+        print("refused unsafe path " + str(i) + ": " + str(e != ok));
+    }
+    return 0;
+}

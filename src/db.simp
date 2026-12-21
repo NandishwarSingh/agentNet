@@ -53,6 +53,11 @@ fn migrations() -> list Migration {
             "worker TEXT NOT NULL DEFAULT '', " +
             "detail TEXT NOT NULL DEFAULT '');",
     });
+    push(out, Migration {
+        name: "20261222000000_worker_test_ports",
+        sql: "ALTER TABLE workers ADD COLUMN port_lo INTEGER NOT NULL DEFAULT 0;" +
+            "CREATE UNIQUE INDEX workers_by_port ON workers(port_lo) WHERE port_lo > 0;",
+    });
     return out;
 }
 

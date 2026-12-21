@@ -1,0 +1,61 @@
+(version 1)
+(deny default)
+
+; A worker's sandbox: it can read the system and its own home, write only
+; to its own home, and run programs. It can't read other workers' homes,
+; the boss's home or agentNet's state. Parameter: BOX, the worker's home.
+; agentNet adds a lookup-only rule for each folder above BOX, so the path
+; to it resolves without any of those folders being readable.
+
+(allow process-fork process-exec)
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow sysctl-read)
+(allow user-preference-read)
+(allow ipc-posix-sem ipc-posix-shm)
+(allow pseudo-tty)
+(allow file-ioctl)
+(allow system-socket)
+(allow iokit-open (iokit-registry-entry-class "RootDomainUserClient"))
+
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.diagnosticd")
+  (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.CoreServices.coreservicesd")
+  (global-name "com.apple.FSEvents")
+  (global-name "com.apple.PowerManagement.control"))
+
+(allow file-read*
+  (literal "/")
+  (literal "/etc")
+  (literal "/var")
+  (literal "/tmp")
+  (literal "/private")
+  (literal "/private/var")
+  (subpath "/System")
+  (subpath "/usr")
+  (subpath "/bin")
+  (subpath "/sbin")
+  (subpath "/Library")
+  (subpath "/Applications")
+  (subpath "/opt")
+  (subpath "/private/etc")
+  (subpath "/private/var/db/timezone")
+  (subpath "/private/var/select")
+  (subpath "/dev")
+  (subpath (param "BOX")))
+
+(allow file-write*
+  (subpath (param "BOX"))
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/tty")
+  (literal "/dev/ptmx")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/ttys[0-9]+$")
+  (subpath "/dev/fd"))

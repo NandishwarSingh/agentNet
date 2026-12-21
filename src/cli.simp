@@ -18,6 +18,8 @@ fn usage() -> str {
         "                        add a worker, or adopt an existing sandbox\n" +
         "  rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)\n" +
         "  ls                    workers and what they are doing\n" +
+        "  exec <name> [--] <command> [args...]\n" +
+        "                        run a command in a worker's sandbox\n" +
         "  status                workers, tasks and the queue\n" +
         "  logs <task>           a task's output so far\n" +
         "  events                follow events that need the boss\n" +

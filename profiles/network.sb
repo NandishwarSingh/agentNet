@@ -1,0 +1,17 @@
+
+; Network: anything outside this Mac, but nothing on it, except the
+; worker's own block of test ports, which agentNet adds after this.
+(allow network-bind network-inbound)
+(allow network-outbound (remote ip "*:*"))
+(deny network-outbound (remote ip "localhost:*"))
+
+; Name lookups go through mDNSResponder's socket, and TLS certificate
+; checks through trustd; without these nothing outside resolves.
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+(allow mach-lookup
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.trustd")
+  (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.ocspd"))
