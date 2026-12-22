@@ -1,0 +1,10 @@
+a question: [red or blue?]
+after blank lines: [red or blue?]
+several lines: [red or blue?|Both are used.]
+on the next line: [red or blue?]
+the word later on: []
+lower case: []
+nothing asked: []
+an ordinary summary: []
+prompt without a test: true
+prompt with a test: true

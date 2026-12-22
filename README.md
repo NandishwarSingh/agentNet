@@ -1,16 +1,18 @@
 # agentNet
 
-agentNet runs a small team of coding agents on one Mac: a Claude Code session
-plans the work and reviews it, and Command Code workers do the tasks, each in
-its own macOS sandbox.
+agentNet runs a small team of coding agents on one Mac. You talk to one Claude
+Code session. It writes code itself, usually the hard parts, and hands the
+smaller pieces to Command Code workers, each in its own macOS sandbox, then
+reviews and merges what they send back.
 
-The boss reaches agentNet through MCP tools, and workers run Command Code
+That session is called the boss here, though it's more of a coworker who runs
+as you, outside the sandboxes, and speaks for the rest. It reaches agentNet through MCP tools, and workers run Command Code
 headless, so nothing types into terminals or reads screens. Every task gets a
 fresh clone of the repo at a fixed commit, the worker's changes come back as a
 diff, and agentNet runs the task's test command on that diff in a separate
 sandbox before the boss looks at it. The boss hears about a task only when its
-check passed or failed, it failed outright, or a worker went down, so it never
-checks in on a timer. agentNet is written in
+check passed or failed, it failed outright, its worker has a question, or a
+worker went down, so it never checks in on a timer. agentNet is written in
 [Simple](https://github.com/NandishwarSingh/simple-lang), a small compiled
 language; the build fetches its compiler at a pinned commit.
 
@@ -132,12 +134,14 @@ Tell the boss what you want and how to check it, in plain words:
 Make ./build.sh --clean delete the build folder before building. Check it with sh tests/run.sh.
 ```
 
-Its instructions have it start a Monitor on `agentNet events`, queue the task
-with `task_create`, and wait for the event line instead of polling. When
+It does the work itself or splits it: the complex part for itself, the
+well-defined pieces for workers, at the same time. Its instructions have it
+start a Monitor on `agentNet events`, queue each piece with `task_create`, and wait for the event line instead of polling. When
 "task 1 passed its check" arrives, it reads the diff, the test output and the
 worker's summary with `task_result`, applies the diff with `git apply` and
 commits it the way the repo does. When a check fails, it sends the task back
-with specific feedback through `task_answer`. agentNet pre-approves only its
+with specific feedback through `task_answer`. When a worker asks something
+that's yours to decide, it asks you. agentNet pre-approves only its
 own tools, so anything else, like that `git apply`, goes through your usual
 Claude Code permission settings. The boss's tools are `worker_list`,
 `worker_add`, `worker_remove`, `task_create`, `task_list`, `task_status`,
@@ -200,6 +204,13 @@ The same steps work from any terminal while the service runs.
    It says the task is back in the queue for w1, continuing its
    conversation, and you're back at step 2. `agentNet cancel 1` drops a
    task, and `agentNet verify 1` runs the check again.
+
+   A worker that can't go on without a decision ends its run with a message
+   starting with `QUESTION:`. Its changes so far are saved, no check runs, and
+   the task waits in `needs-input`. `agentNet events` prints `task 5 (w1)
+   needs an answer: <first line of the question>`, and answering it sends the
+   task back the same way; if another worker takes it, it is told both the
+   question and the answer.
 
 [docs/tasks.md](docs/tasks.md) covers the rest of a task's life: the states,
 what the worker is told, the workspace, the check and the time limits.
@@ -285,17 +296,10 @@ in [docs/tasks.md](docs/tasks.md#files).
 
 ## Status
 
-Phases A to C of [PLAN.md](PLAN.md) are done: sandboxed workers, tasks end to
-end over MCP with agentNet's own check, and a fleet that held up in a 5-task
-test with fake workers (a busy worker removed, one added, a simulated 2-minute
-network cut, a usage limit) and on real workers through a removal and a
-resumed follow-up. One C5 figure, the load with 4 workers, waits on a fourth
-login. In phase D, this install script and docs, `agentNet stats` and
-`agentNet status --watch` are built; retiring the old setup and the benchmark
-against the old setup's numbers are next.
-
-Known gaps: `logs` isn't built, and nothing puts a task in `needs-input`
-yet, so a worker can't stop to ask a question.
+Everything in [PLAN.md](PLAN.md) is built, and it's used to build itself. In a
+[benchmark](BENCHMARKS.md) of ten small tasks on three real workers, all ten
+were merged in 84 seconds and the boss read 68,162 tokens per task. It has
+only been run on one Mac so far, with up to three workers at once.
 
 ## Building and testing
 

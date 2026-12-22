@@ -132,9 +132,19 @@ fn task_prompt(t: Task, ws: str, handoff: str) -> str {
     if (t.test_cmd != "") {
         p = p + "Your work will be checked by running this command at the repository's root: " + t.test_cmd + "\n";
     }
+    p = p + "If you can't go on without a decision that isn't in the task, stop and reply with a message that starts with QUESTION: and asks for it. " +
+        "Decide small things yourself and say what you chose.\n";
     if (handoff != "") { p = p + "\n" + handoff + "\n"; }
     p = p + "When you're done, reply with a short summary of what you changed and anything you couldn't do.\n\nTask:\n" + t.instructions;
     return p;
+}
+
+// The question a worker stopped to ask: what follows QUESTION: when its
+// last message starts with that, else "".
+fn question_in(text: str) -> str {
+    let t = str_trim(text);
+    if (!str_starts_with(t, "QUESTION:")) { return ""; }
+    return str_trim(substr(t, 9, len(t)));
 }
 
 fn task_dir(dir: str, id: int) -> str {

@@ -13,9 +13,11 @@ stateDiagram-v2
     queued --> running: a worker claims it
     running --> done: the worker finished
     running --> failed
+    running --> needs-input: the worker asked a question
     running --> queued: worker removed, retry, service stopped
     done --> queued: answered with feedback
     failed --> queued: answered
+    needs-input --> queued: answered
     queued --> cancelled
     running --> cancelled
 ```
@@ -23,8 +25,10 @@ stateDiagram-v2
 Every move is a compare-and-set in SQLite, so two parts of agentNet can never
 move one task at once, and each move adds a row to the events table. `done`
 only means the worker finished: the check's verdict is stored next to it and
-reported as its own event. There is also a `needs-input` state, which
-`agentNet answer` accepts, but nothing puts a task in it yet.
+reported as its own event. `needs-input` is for a worker that can't go on
+without a decision: when its run ends with a message starting with
+`QUESTION:`, its changes are saved, no check runs, and the task waits there
+until it's answered.
 
 A task is `running` from the moment a worker claims it: while its workspace
 is made, while Command Code works, and while its changes are collected. The
@@ -136,6 +140,7 @@ Some failures are handled without the boss:
 2026-12-21T21:51:06.898Z task 2 failed its check: grep -q good README.md exited 1
 <time> task 3 is done but wasn't checked: the task has no test command
 <time> task 4 (w1) failed: <reason>
+<time> task 5 (w1) needs an answer: <first line of the question>
 <time> worker w1 is down: paused until <time>: <the limit message>
 ```
 
@@ -158,6 +163,15 @@ failed or needs-input task back in the queue with the text attached:
   and answered:" followed by your text.
 
 The old verdict is cleared and the check runs again on the new diff.
+
+The prompt tells workers to decide small things themselves and say what they
+chose. When a worker can't go on without a decision, it ends its run with a
+message starting with `QUESTION:`. Its changes so far are saved, the task goes
+to `needs-input` instead of `done`, and no check runs. `agentNet events` prints
+`<time> task 5 (w1) needs an answer: <first line of the question>`, and the
+boss reads it with `task_result` (or `agentNet logs <id>`). Answering sends
+the task back as above; when another worker takes it, its prompt has both the
+question and the answer.
 
 ## Handoffs
 

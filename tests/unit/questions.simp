@@ -1,0 +1,24 @@
+// Questions from workers (PLAN.md D12): what counts as one, and that every
+// task prompt says how to ask.
+import "../../.toolchain/simple/lib/strings.simp";
+import "../../src/workspace.simp";
+import "../../src/tasks.simp";
+
+fn show(what: str, text: str) { print(what + ": [" + str_replace(question_in(text), "\n", "|") + "]"); }
+
+fn main() -> int {
+    show("a question", "QUESTION: red or blue?");
+    show("after blank lines", "\n\n  QUESTION: red or blue?\n");
+    show("several lines", "QUESTION: red or blue?\nBoth are used.");
+    show("on the next line", "QUESTION:\nred or blue?");
+    show("the word later on", "I'm done.\nQUESTION: none");
+    show("lower case", "question: red?");
+    show("nothing asked", "QUESTION:  ");
+    show("an ordinary summary", "Added the button.");
+    let mut t = task_none();
+    t.instructions = "do it";
+    print("prompt without a test: " + str(str_contains(task_prompt(t, "/w", ""), "starts with QUESTION:")));
+    t.test_cmd = "make test";
+    print("prompt with a test: " + str(str_contains(task_prompt(t, "/w", ""), "starts with QUESTION:")));
+    return 0;
+}

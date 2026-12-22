@@ -226,7 +226,10 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
     if (tool == "task_result") {
         let mut out = "task " + str(t.id) + ": " + t.state + " on " + t.worker + "\n";
         if (t.verify != "") { out = out + untrusted("check verdict and test output", t.verify) + "\n"; }
-        if (t.result != "") { out = out + untrusted("the worker's summary", t.result) + "\n"; }
+        if (t.state == "needs-input") {
+            out = out + "The worker stopped to ask something. Answer with task_answer; ask the owner first if it's theirs to decide.\n" +
+                untrusted("the worker's question", question_in(t.result)) + "\n";
+        } else if (t.result != "") { out = out + untrusted("the worker's summary", t.result) + "\n"; }
         if (t.diff_path != "") {
             let (d, de) = read_file(t.diff_path);
             if (de != ok) { out = out + "diff: couldn't read " + t.diff_path + "\n"; }
