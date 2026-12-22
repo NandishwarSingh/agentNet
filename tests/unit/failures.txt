@@ -1,6 +1,6 @@
 done: ok
 turn cap: failed
-timeout: failed
+timeout: timeout
 no network (real wording): connection
 fetch failed: connection
 usage limit: quota
@@ -11,7 +11,7 @@ exit 0 without a result: crash
 bad model: failed
 command-code not found: setup
 a tool's exit 127 after a session started: failed
-max tries: connection 5, crash 3, setup 2
+max tries: connection 5, crash 3, setup 2, timeout 2
 pause for 'Try again in 2 minutes.': 120000
 pause for 'resets in 3 hours': 10800000
 pause for 'retry after 45': 45000

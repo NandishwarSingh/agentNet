@@ -13,7 +13,9 @@
 //   setup       the worker couldn't start on it (its clone or command-code
 //               failed): the worker is paused and the task goes to another;
 //               a task that two workers can't start fails
-//   failed      a real failure (turn cap, timeout, bad model...): the task
+//   timeout     the run hit its time limit: another run goes on from its
+//               changes, once; after that the task fails
+//   failed      a real failure (turn cap, bad model...): the task
 //               fails and the boss hears about it
 //
 // Only the run's error text and stderr are read, never the worker's own
@@ -31,7 +33,8 @@ fn has_any(text: str, words: list str) -> bool {
 
 fn failure_kind(r: RunResult) -> str {
     if (r.outcome == "done") { return "ok"; }
-    if (r.outcome == "max-turns" || r.outcome == "timed-out") { return "failed"; }
+    if (r.outcome == "timed-out") { return "timeout"; }
+    if (r.outcome == "max-turns") { return "failed"; }
     // command-code never started: not in the sandbox's PATH, or not runnable
     if (r.session == "" && r.turns == 0) {
         if (r.exit_code == 126 || r.exit_code == 127) { return "setup"; }
@@ -58,7 +61,7 @@ fn failure_kind(r: RunResult) -> str {
 fn max_attempts(kind: str) -> int {
     if (kind == "connection") { return 5; }
     if (kind == "crash") { return 3; }
-    if (kind == "setup") { return 2; }
+    if (kind == "setup" || kind == "timeout") { return 2; }
     return 1;
 }
 

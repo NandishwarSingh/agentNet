@@ -275,6 +275,7 @@ fn cmd_serve(args: list str) -> int {
         free_stuck_tasks(db, dir);
         active = handle_removals(db, dir, active);
         active = handle_cancels(db, dir, active);
+        active = watch_stalls(db, dir, active);
         verifies = begin_checks(db, dir, drop_stale_checks(db, verifies));
         active = recover_running(db, dir, active, "requeued: the end of its run couldn't be recorded");
         active = assign(db, dir, active);
@@ -372,7 +373,8 @@ fn self_path() -> str {
 
 fn pass_env() -> list str {
     let mut e = list str;
-    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS"];
+    let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS",
+        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS"];
     for (i in 0..len(names)) {
         let (v, has) = env(names[i]);
         if (names[i] == "AGENTNET_HOME" && has) {

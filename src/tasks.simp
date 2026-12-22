@@ -158,7 +158,7 @@ fn task_move_set(db: Db, id: int, from: str, to: str, cols: list str, detail: st
     if (to == "done" || to == "failed" || to == "cancelled") { sets = sets + ", finished_at = ?"; }
     if (to == "queued") { sets = sets + ", worker = '', started_at = 0"; }
     // answered by the boss: a new start, with all its retries
-    if (to == "queued" && from != "running") { sets = sets + ", attempts = 0, connection_tries = 0, crash_tries = 0, setup_tries = 0, not_before = 0"; }
+    if (to == "queued" && from != "running") { sets = sets + ", attempts = 0, connection_tries = 0, crash_tries = 0, setup_tries = 0, timeout_tries = 0, not_before = 0"; }
     let be = db_exec(db, "BEGIN IMMEDIATE");
     if (be != ok) { return be; }
     let (st, pe) = db_prepare(db, "UPDATE tasks SET " + sets + " WHERE id = ? AND state = ?");
@@ -238,9 +238,9 @@ fn task_recover(db: Db) -> (int, error) {
 }
 
 // How often a task was retried after a failure of this kind (connection,
-// crash or setup).
+// crash, setup or timeout).
 fn task_tries(db: Db, id: int, kind: str) -> int {
-    if (kind != "connection" && kind != "crash" && kind != "setup") { return 0; }
+    if (kind != "connection" && kind != "crash" && kind != "setup" && kind != "timeout") { return 0; }
     let (st, pe) = db_prepare(db, "SELECT " + kind + "_tries FROM tasks WHERE id = ?");
     if (pe != ok) { return 0; }
     let _b = bind_int(st, 1, id);
@@ -254,7 +254,7 @@ fn task_tries(db: Db, id: int, kind: str) -> int {
 // After a retried failure: count it, in all and for its kind, and keep the
 // task out of reach until `not_before` (unix ms).
 fn task_retry_later(db: Db, id: int, kind: str, not_before: int) -> error {
-    if (kind != "connection" && kind != "crash" && kind != "setup") { return fail("no retries for " + kind); }
+    if (kind != "connection" && kind != "crash" && kind != "setup" && kind != "timeout") { return fail("no retries for " + kind); }
     let (st, pe) = db_prepare(db, "UPDATE tasks SET attempts = attempts + 1, " + kind + "_tries = " + kind + "_tries + 1, not_before = ? WHERE id = ?");
     if (pe != ok) { return pe; }
     let _1 = bind_int(st, 1, not_before);

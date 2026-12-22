@@ -16,7 +16,7 @@ import "cli.simp";
 import "workers.simp";
 
 fn boss_kinds() -> str {
-    return "'verified', 'verify-failed', 'verify-skipped', 'failed', 'needs-input', 'worker-down'";
+    return "'verified', 'verify-failed', 'verify-skipped', 'failed', 'needs-input', 'worker-down', 'stalled'";
 }
 
 fn first_line(s: str) -> str {
@@ -66,6 +66,7 @@ fn event_line(at: int, kind: str, task_id: int, worker: str, detail_in: str) -> 
     else if (kind == "verify-skipped") { what = "is done but wasn't checked: " + first_line(str_trim(substr(detail, 8, len(detail)))); }
     else if (kind == "failed") { what = "failed: " + first_line(detail); }
     else if (kind == "needs-input") { what = "needs an answer: " + first_line(detail); }
+    else if (kind == "stalled") { what = "is stalled: " + detail; }
     else if (kind == "worker-down") { return printable(utc_iso(at) + " worker " + worker + " is down: " + first_line(detail)); }
     else { what = kind + ": " + first_line(detail); }
     let mut who = "";

@@ -47,11 +47,13 @@ struct Active {
                       // "" when its run finished
     retry: str,       // for collect: the failure kind to count, "" for none
     retry_ms: int,
+    warned: bool,     // the boss knows this run is stalled
+    nudges: int,      // how often a stalled run was started again
 }
 
 fn active_new(w: Worker, t: Task) -> Active {
     return Active { worker: w.name, task_id: t.id, w: w, t: t, phase: "setup", step: "", apply: "", job: job_none(),
-        h: run_handle_none(), model: "", started_at: 0, ending: "", kill_at: 0, r: run_result_empty(), requeue: "", retry: "", retry_ms: 0 };
+        h: run_handle_none(), model: "", started_at: 0, ending: "", kill_at: 0, r: run_result_empty(), requeue: "", retry: "", retry_ms: 0, warned: false, nudges: 0 };
 }
 
 fn work_out_fd(a: Active) -> int {
@@ -82,7 +84,7 @@ fn work_over(a: Active) -> bool {
 }
 
 // One row per run in the runs table, whatever its end: kind is ok,
-// failed, connection, quota, model, crash, removed, stopped or cancelled.
+// failed, connection, quota, model, crash, timeout, stalled, removed, stopped or cancelled.
 fn record_run(db: Db, a: Active, r: RunResult, kind: str) {
     let (st, pe) = db_prepare(db, "INSERT INTO runs (task_id, worker, model, started_at, finished_at, outcome, kind, turns, tool_calls, tokens_in, tokens_out, cache_read, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if (pe != ok) { return; }
@@ -203,6 +205,7 @@ fn begin_run(db: Db, dir: str, a_in: Active, prompt: str, resume: str) -> (Activ
     o.log_path = task_dir(dir, a.task_id) + "/events.ndjson";
     o.dir = ws_repo(a.w.sandbox, a.task_id);
     o.resume = resume;
+    o.timeout_ms = env_int("AGENTNET_RUN_MS", o.timeout_ms);
     let _w = write_file(ws_ready_path(dir, a.task_id), "");
     let (h, se) = run_start(a.worker, a.w.sandbox, a.w.port_lo, prompt, o);
     if (se != ok) { setup_failed(db, dir, a, "couldn't start command-code: " + se.msg); return a, false; }
@@ -275,6 +278,56 @@ fn advance_setup(db: Db, dir: str, a_in: Active) -> (Active, bool) {
     return b, going;
 }
 
+// How long a worker may go without using a tool before the boss is told.
+// At 1.6 times that, 8 minutes, its run is started again.
+fn stall_ms() -> int { return env_int("AGENTNET_STALL_MS", 300000); }
+
+// Runs whose model only thinks: one long thought is a single turn, so the
+// turn cap doesn't end it, and it can use up the whole run with no file
+// written. The boss is told, then the run is stopped, once.
+fn watch_stalls(db: Db, dir: str, active: list Active) -> list Active {
+    let mut out = list Active;
+    for (k in 0..len(active)) {
+        let mut a = active[k];
+        if (a.phase == "run" && a.ending == "") {
+            let idle = run_idle_ms(a.h);
+            if (idle < stall_ms()) {
+                a.warned = false;
+            } else if (!a.warned) {
+                a.warned = true;
+                let mut next = "it keeps going until its time limit";
+                if (a.nudges == 0) { next = "it's started again if that goes on"; }
+                let _e = event_add(db, "stalled", a.task_id, a.worker, str(idle / 60000) + " min of thinking without using a tool; " + next);
+                log_task(dir, a, "stalled: " + str(idle / 1000) + " s without using a tool");
+            }
+            if (a.nudges == 0 && idle >= stall_ms() * 8 / 5) {
+                let _s = run_stop(a.h, 15);
+                a.ending = "stalled";
+                a.kill_at = now_ms() + 5000;
+            }
+        }
+        push(out, a);
+    }
+    return out;
+}
+
+// Start a stalled run again in the same workspace, with what it wrote. It's
+// a new conversation: Command Code can't resume one that was stopped in its
+// first thought.
+fn nudge_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
+    let mut a = a_in;
+    a.ending = "";
+    a.kill_at = 0;
+    a.warned = false;
+    a.nudges = a.nudges + 1;
+    let note = "An earlier attempt at this task was stopped because it went on thinking for minutes without writing anything. " +
+        "Whatever it did write is in this repository. Don't plan the whole thing first: write a rough version to a file now, " +
+        "then improve it in small steps, one file or part at a time.\n";
+    log_task(dir, a, "stopped while it was only thinking; starting again with a nudge");
+    let (b, going) = begin_run(db, dir, a, task_prompt(a.t, ws_repo(a.w.sandbox, a.task_id), note), "");
+    return b, going;
+}
+
 fn model_name(model: str) -> str {
     if (model == "") { return "Command Code's default model"; }
     return model;
@@ -317,6 +370,11 @@ fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
     let mut a = a_in;
     a.r = run_finish(a.h);
     a.h = run_handle_none();
+    if (a.ending == "stalled") {
+        record_run(db, a, a.r, "stalled");
+        let (b, going) = nudge_run(db, dir, a);
+        return b, going;
+    }
     if (a.ending != "") {
         record_run(db, a, a.r, a.ending);
         let (b, going) = begin_collect(db, dir, a);
@@ -346,6 +404,10 @@ fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
             return a, false;
         }
         a.requeue = model_name(a.model) + " isn't in " + a.worker + "'s plan, going on with " + model_name(next);
+    }
+    if (kind == "timeout" && task_tries(db, a.task_id, kind) + 1 < max_attempts(kind)) {
+        a.retry = kind;
+        a.requeue = "it ran out of time after " + str((unix_ms() - a.started_at) / 60000) + " minutes";
     }
     if (kind == "connection" || kind == "crash") {
         let attempt = task_tries(db, a.task_id, kind) + 1;
@@ -488,7 +550,7 @@ fn work_drop_job(a: Active) {
 // nothing to keep. Returns the work and whether it goes on.
 fn take_off(db: Db, dir: str, a_in: Active, ending: str, reason: str) -> (Active, bool) {
     let mut a = a_in;
-    if (a.phase == "collect" || a.ending != "") { return a, true; }
+    if (a.phase == "collect" || (a.ending != "" && a.ending != "stalled")) { return a, true; }
     if (a.phase == "run") {
         let _s = run_stop(a.h, 15);
         a.ending = ending;

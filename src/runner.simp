@@ -48,6 +48,7 @@ struct RunResult {
     run_error: str,     // the model API's own message behind it, more exact
     last_text: str,     // the worker's last finished message, for a handoff
     cur_text: str,      // the message it was writing when the stream ended
+    tools_ended: int,   // of tool_calls, how many have finished
     blocked: int,       // tool results the sandbox refused
     blocked_what: str,  // the first few of them, one per line
 }
@@ -55,7 +56,7 @@ struct RunResult {
 fn run_result_empty() -> RunResult {
     return RunResult { outcome: "failed", session: "", stop_reason: "", final_text: "", turns: 0, tool_calls: 0,
         tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown",
-        error_text: "", run_error: "", last_text: "", cur_text: "", blocked: 0, blocked_what: "" };
+        error_text: "", run_error: "", last_text: "", cur_text: "", tools_ended: 0, blocked: 0, blocked_what: "" };
 }
 
 // The installed Command Code's version, from its package.json, found
@@ -127,6 +128,16 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
             let et = json_text(nodes, ev, "type");
             if (et == "turn_start") { r.turns = r.turns + 1; }
             if (et == "tool_queued") { r.tool_calls = r.tool_calls + 1; }
+            if (et == "tool_completed" || et == "tool_errored") { r.tools_ended = r.tools_ended + 1; }
+            if (et == "turn_end") {
+                // added up as it goes, for a run that's stopped before its result
+                let tu = json_get_key(nodes, ev, "usage");
+                if (tu >= 0) {
+                    r.tokens_in = r.tokens_in + json_int(nodes, tu, "inputTokens");
+                    r.tokens_out = r.tokens_out + json_int(nodes, tu, "outputTokens");
+                    r.cache_read = r.cache_read + json_int(nodes, tu, "cacheReadTokens");
+                }
+            }
             if (et == "message_start") { r.cur_text = ""; }
             if (et == "run_error") {
                 let err = json_get_key(nodes, ev, "error");
@@ -172,7 +183,7 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
         else if (sub == "max_turns") { r.outcome = "max-turns"; }
         else { r.outcome = "failed"; }
         let u = json_get_key(nodes, root, "usage");
-        if (u >= 0) {
+        if (u >= 0 && json_int(nodes, u, "inputTokens") > 0) {
             r.tokens_in = json_int(nodes, u, "inputTokens");
             r.tokens_out = json_int(nodes, u, "outputTokens");
             r.cache_read = json_int(nodes, u, "cacheReadTokens");
@@ -196,10 +207,11 @@ struct RunHandle {
     exited: bool,    // command-code has ended; its pipes may still be open
     code: int,
     grace_end: int,  // when to stop waiting for those pipes
+    tool_at: int,    // when a tool last started or finished, now_ms
 }
 
 fn run_handle_none() -> RunHandle {
-    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0 };
+    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
 }
 
 // Start one prompt on a worker without waiting for it. Feed the handle
@@ -251,6 +263,7 @@ fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (Ru
     h.err_fd = p.stderr;
     h.deadline = now_ms() + o.timeout_ms;
     h.started = true;
+    h.tool_at = now_ms();
     return h, ok;
 }
 
@@ -279,12 +292,14 @@ fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
         } else {
             if (h.log_path != "") { let _l = append_file(h.log_path, chunk); }
             h.pending = h.pending + chunk;
+            let tools = h.result.tool_calls + h.result.tools_ended;
             while (true) {
                 let nl = str_find(h.pending, "\n");
                 if (nl < 0) { break; }
                 h.result = run_take_line(h.result, substr(h.pending, 0, nl));
                 h.pending = substr(h.pending, nl + 1, len(h.pending));
             }
+            if (h.result.tool_calls + h.result.tools_ended != tools) { h.tool_at = now_ms(); }
         }
     }
     if (h.err_fd >= 0 && poll_ready(rev_err)) {
@@ -297,6 +312,13 @@ fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
         }
     }
     return h;
+}
+
+// How long the model has gone without using a tool, in ms; 0 while a tool,
+// a long test say, is still running.
+fn run_idle_ms(h: RunHandle) -> int {
+    if (!h.started || h.exited || h.result.tool_calls > h.result.tools_ended) { return 0; }
+    return now_ms() - h.tool_at;
 }
 
 // Stop a run early: its whole process group gets `signal`.

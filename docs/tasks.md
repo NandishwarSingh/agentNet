@@ -131,6 +131,13 @@ Some failures are handled without the boss:
 - A model that isn't in the worker's plan: the task goes on with the next
   model in the `fallback-models` setting, then the worker's own, and fails
   when each has been refused. `agentNet logs` and the service log say which.
+- A run that goes 5 minutes without using a tool is only thinking, which one
+  endless turn can do for the whole run. The boss gets a stalled line, and at 8
+  minutes the run is stopped and started again in the same workspace, told to
+  write something first. That's done once per attempt. A tool that's still
+  running, a long test say, isn't a stall.
+- A run that hits its 30 minutes is continued once by another run, from its
+  changes. The second time, the task fails.
 - When the workspace can't be made or Command Code can't start, the worker is
   taken to be broken: it's paused for 30 minutes, the boss gets a worker-down
   line, and the task goes to another worker. If the task can't be started a
@@ -147,6 +154,7 @@ Some failures are handled without the boss:
 <time> task 3 is done but wasn't checked: the task has no test command
 <time> task 4 (w1) failed: <reason>
 <time> task 5 (w1) needs an answer: <first line of the question>
+<time> task 6 (w1) is stalled: 5 min of thinking without using a tool; it's started again if that goes on
 <time> worker w1 is down: paused until <time>: <the limit message>
 ```
 
@@ -194,7 +202,8 @@ with `partial.diff` applied and the handoff note in its prompt.
 |---|---|
 | Runs at once | `max-workers`, 4 by default |
 | Turns per run | 100 |
-| One Command Code run | 30 minutes |
+| One Command Code run | 30 minutes, continued once |
+| Thinking without using a tool | 5 minutes to the boss's warning, 8 to a restart |
 | Making the workspace | 10 minutes |
 | Setting up the check | 10 minutes |
 | The test command | 20 minutes |

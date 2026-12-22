@@ -133,7 +133,8 @@ fn task_prompt(t: Task, ws: str, handoff: str) -> str {
         p = p + "Your work will be checked by running this command at the repository's root: " + t.test_cmd + "\n";
     }
     p = p + "If you can't go on without a decision that isn't in the task, stop and reply with a message that starts with QUESTION: and asks for it. " +
-        "Decide small things yourself and say what you chose.\n";
+        "Decide small things yourself and say what you chose.\n" +
+        "Get a rough version into files early and improve it in steps, rather than working everything out first.\n";
     if (handoff != "") { p = p + "\n" + handoff + "\n"; }
     p = p + "When you're done, reply with a short summary of what you changed and anything you couldn't do.\n\nTask:\n" + t.instructions;
     return p;

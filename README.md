@@ -246,8 +246,10 @@ worker's own words, so a task about rate limits can't pause its worker.
 - A worker that can't start a task (its clone fails, or Command Code won't
   start) is paused for 30 minutes and the task goes to another worker, so one
   broken worker doesn't fail the whole queue.
-- Anything else fails the task with its reason, like the 100-turn cap or the
-  30-minute limit on a run.
+- A worker that only thinks for 5 minutes sends the boss an `is stalled` line,
+  and at 8 its run is started again, once, with what it has written so far.
+- A run that hits the 30-minute limit is continued once from its changes.
+- Anything else fails the task with its reason, like the 100-turn cap.
 - `agentNet rm w1` on a busy worker stops its run and requeues the task with
   its changes and last message, for the next worker to finish. The sandbox
   stays unless you add `--purge`.

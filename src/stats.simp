@@ -76,6 +76,8 @@ fn stat_kinds() -> list str {
     push(out, "quota");
     push(out, "model");
     push(out, "crash");
+    push(out, "timeout");
+    push(out, "stalled");
     push(out, "removed");
     push(out, "stopped");
     push(out, "cancelled");
