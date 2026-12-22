@@ -428,7 +428,8 @@ fn cmd_verify(args: list str) -> int {
         while (verdict == "") {
             sleep_ms(200);
             let (now, still, _e) = task_get(db, id);
-            if (!still || now.state != "done") { eprint("agentNet verify: task " + str(id) + " was sent back or cancelled meanwhile"); let _c = db_close(db); return 1; }
+            // a new finish time is a later run, however quick it was
+            if (!still || now.state != "done" || now.finished_at != t.finished_at) { eprint("agentNet verify: task " + str(id) + " was sent back or cancelled meanwhile"); let _c = db_close(db); return 1; }
             verdict = now.verify;
             if (verdict == "" && service_pid(db) == 0) { eprint("agentNet verify: the service stopped; it checks the task when it's up again"); let _c = db_close(db); return 1; }
         }
