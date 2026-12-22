@@ -12,9 +12,12 @@ import "../build/gen/profiles.simp";
 
 fn port_block_size() -> int { return 20; }
 fn first_test_port() -> int { return 47800; }
-// Workers get blocks up to 48979; 48980-48999 is the verifier's (B4).
+// Workers get blocks up to 48979. The blocks after that are for checks, one
+// each for as many as run at once: 48980 to 49139, below the ports macOS
+// hands out by itself (49152 up).
 fn last_test_port() -> int { return 48979; }
 fn verify_port_lo() -> int { return 48980; }
+fn verify_slots() -> int { return 8; }
 
 // Worker names: letters, digits, dot, dash and underscore, 1 to 32 long,
 // starting with a letter or digit.

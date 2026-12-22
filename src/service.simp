@@ -31,6 +31,7 @@ import "jobs.simp";
 import "settings.simp";
 import "fleet.simp";
 import "procs.simp";
+import "sandbox.simp";
 import "work.simp";
 
 extern fn getpid() -> i32;
@@ -71,7 +72,7 @@ fn service_release(db: Db) {
 }
 
 // Start checking a done task, or record why it isn't checked.
-fn begin_verify(db: Db, dir: str, verifies_in: list Verify, id: int) -> list Verify {
+fn begin_verify(db: Db, dir: str, verifies_in: list Verify, id: int, port_lo: int) -> list Verify {
     let mut verifies = verifies_in;
     let (t, found, ge) = task_get(db, id);
     if (ge != ok || !found || t.state != "done") { return verifies; }
@@ -83,7 +84,7 @@ fn begin_verify(db: Db, dir: str, verifies_in: list Verify, id: int) -> list Ver
         verify_record(db, dir, id, "failed: the worker's changes weren't collected", "");
         return verifies;
     }
-    let (v, se) = verify_start(dir, t);
+    let (v, se) = verify_start(dir, t, port_lo);
     if (se != ok) {
         verify_record(db, dir, id, "failed: couldn't start the check: " + se.msg, "");
         slog(dir, "task " + str(id) + ": couldn't start the check: " + se.msg);
@@ -94,7 +95,8 @@ fn begin_verify(db: Db, dir: str, verifies_in: list Verify, id: int) -> list Ver
     return verifies;
 }
 
-// Done tasks whose check never finished (the service stopped first).
+// Done tasks without a verdict: just finished, waiting for a free check,
+// or left from before a restart.
 fn unverified(db: Db) -> list int {
     let mut ids = list int;
     let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'done' AND verify = '' ORDER BY id");
@@ -106,6 +108,27 @@ fn unverified(db: Db) -> list int {
     }
     let _f = finalize(st);
     return ids;
+}
+
+// Start the checks that are due, as far as there are free port blocks.
+fn begin_checks(db: Db, dir: str, verifies_in: list Verify) -> list Verify {
+    let mut verifies = verifies_in;
+    let due = unverified(db);
+    for (i in 0..len(due)) {
+        let mut under_way = false;
+        for (k in 0..len(verifies)) { if (verifies[k].task_id == due[i] && verifies[k].stage != "clear") { under_way = true; } }
+        if (under_way) { continue; }
+        let mut port = 0;
+        for (n in 0..verify_slots()) {
+            let p = verify_port_lo() + n * port_block_size();
+            let mut taken = false;
+            for (k in 0..len(verifies)) { if (verifies[k].port_lo == p) { taken = true; } }
+            if (!taken && port == 0) { port = p; }
+        }
+        if (port == 0) { break; }
+        verifies = begin_verify(db, dir, verifies, due[i], port);
+    }
+    return verifies;
 }
 
 // A worker added without a login stays needs-login until Command Code is
@@ -187,9 +210,8 @@ fn drop_stale_checks(db: Db, verifies: list Verify) -> list Verify {
     for (k in 0..len(verifies)) {
         let (t, found, ge) = task_get(db, verifies[k].task_id);
         if (ge == ok && (!found || t.state != "done")) {
-            let mut one = list Verify;
-            push(one, verifies[k]);
-            stop_verifies(one);
+            let (v, going) = verify_drop(verifies[k]);
+            if (going) { push(still, v); }
         } else {
             push(still, verifies[k]);
         }
@@ -197,12 +219,19 @@ fn drop_stale_checks(db: Db, verifies: list Verify) -> list Verify {
     return still;
 }
 
-// Stop every check; they run again at the next start.
+// Stop every check; they run again at the next start. Homes that take over
+// 3 s to delete are left for verify_clear_old.
 fn stop_verifies(verifies: list Verify) {
+    let mut left = list Verify;
     for (k in 0..len(verifies)) {
-        let _s = job_stop(verifies[k].job, 9);
-        let (_j, _c) = job_finish(verifies[k].job);
-        verify_clear(verifies[k]);
+        let (v, going) = verify_drop(verifies[k]);
+        if (going) { push(left, v); }
+    }
+    let deadline = now_ms() + 3000;
+    for (k in 0..len(left)) {
+        let mut v = left[k];
+        if (v.job.deadline > deadline) { v.job.deadline = deadline; }
+        let (_j, _c) = job_finish(job_wait(v.job));
     }
 }
 
@@ -226,15 +255,13 @@ fn cmd_serve(args: list str) -> int {
     slog(dir, "service started, pid " + str(my_pid()));
     let mut active = recover_running(db, dir, list Active, "requeued after a restart");
     let mut verifies = list Verify;
-    let pending = unverified(db);
-    for (k in 0..len(pending)) { verifies = begin_verify(db, dir, verifies, pending[k]); }
     let mut lc = login_check_none();
     let mut stop = 0;
     while (stop == 0) {
         unpause(db, dir);
         active = handle_removals(db, dir, active);
         active = handle_cancels(db, dir, active);
-        verifies = drop_stale_checks(db, verifies);
+        verifies = begin_checks(db, dir, drop_stale_checks(db, verifies));
         active = recover_running(db, dir, active, "requeued: the end of its run couldn't be recorded");
         active = assign(db, dir, active);
         if (!lc.running && unix_ms() >= lc.next_at) { lc = login_check_start(db, dir, lc); }
@@ -270,9 +297,7 @@ fn cmd_serve(args: list str) -> int {
             if (len(rev) > 0 && pe == ok) { a = work_step(a, rev[2 * k], rev[2 * k + 1]); }
             if (!work_over(a)) { push(still, a); continue; }
             let (next, going) = work_advance(db, dir, a);
-            if (going) { push(still, next); continue; }
-            let (t, found, ge) = task_get(db, a.task_id);
-            if (ge == ok && found && t.state == "done" && t.verify == "") { verifies = begin_verify(db, dir, verifies, a.task_id); }
+            if (going) { push(still, next); }
         }
         let base = 2 * len(active);
         let mut vstill = list Verify;
@@ -283,7 +308,7 @@ fn cmd_serve(args: list str) -> int {
             if (!job_open(v.job) || job_late(v.job)) {
                 let (v2, going) = verify_advance(db, dir, v);
                 if (going) { push(vstill, v2); }
-                else {
+                if (v.stage != "clear" && (!going || v2.stage == "clear")) {
                     let (t, _f, _e) = task_get(db, v.task_id);
                     slog(dir, "task " + str(v.task_id) + ": " + str_trim(substr(t.verify, 0, 200)));
                 }
@@ -394,7 +419,22 @@ fn cmd_verify(args: list str) -> int {
     let (t, found, ge) = task_get(db, id);
     if (ge != ok || !found) { eprint("agentNet verify: no task " + str(id)); let _c = db_close(db); return 1; }
     if (t.diff_path == "") { eprint("agentNet verify: task " + str(id) + " has no collected changes"); let _c = db_close(db); return 1; }
-    let verdict = verify_now(db, dir, t);
+    let mut verdict = "";
+    if (service_pid(db) > 0) {
+        // the service runs every check while it's up, so none share ports
+        if (t.state != "done") { eprint("agentNet verify: task " + str(id) + " is " + t.state + "; only a done task can be checked"); let _c = db_close(db); return 1; }
+        let ce = db_exec(db, "UPDATE tasks SET verify = '' WHERE state = 'done' AND id = " + str(id));
+        if (ce != ok) { eprint("agentNet verify: " + ce.msg); let _c = db_close(db); return 1; }
+        while (verdict == "") {
+            sleep_ms(200);
+            let (now, still, _e) = task_get(db, id);
+            if (!still || now.state != "done") { eprint("agentNet verify: task " + str(id) + " was sent back or cancelled meanwhile"); let _c = db_close(db); return 1; }
+            verdict = now.verify;
+            if (verdict == "" && service_pid(db) == 0) { eprint("agentNet verify: the service stopped; it checks the task when it's up again"); let _c = db_close(db); return 1; }
+        }
+    } else {
+        verdict = verify_now(db, dir, t);
+    }
     let _c = db_close(db);
     print(verdict);
     if (str_starts_with(verdict, "passed")) { return 0; }

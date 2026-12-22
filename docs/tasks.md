@@ -94,7 +94,8 @@ final message becomes the task's result.
 
 If the task has a test command and the run finished, the verifier takes over,
 in its own sandbox with a new home for each check (under `~/.agentnet/verify`,
-deleted afterwards), no logins and its own test ports (48980 to 48999):
+deleted afterwards), no logins and 20 test ports of its own (from 48980 up). Up to 8 checks run at
+once; more wait their turn:
 
 1. It clones the repo at the base commit and applies `changes.diff` with
    `git apply --index`. A diff that doesn't apply fails the check.

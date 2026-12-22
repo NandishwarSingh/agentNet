@@ -75,8 +75,8 @@ git config (`core.fsmonitor`, say) run commands as you.
 
 ## The check
 
-The verifier has its own sandbox and test ports (48980 to 48999), with no
-logins in it, and a new home for each check (under `~/.agentnet/verify`),
+The verifier has its own sandbox with no logins in it. Each check has its own
+20 test ports (48980 to 49139 in all, for up to 8 at once) and a new home for each check (under `~/.agentnet/verify`),
 deleted afterwards, so one task's tests can't leave anything for the next
 check. It clones your repo at the task's
 base commit, applies the worker's diff and runs the task's test command. The

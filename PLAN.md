@@ -77,7 +77,7 @@ Those numbers are the baseline phase D is measured against.
 | A | Done 2026-12-22: gate holds (add, ls and rm end to end; a real prompt on cc-c came back parsed with token counts; CI green on 2df5e90, Linux on GitHub and macOS on the owner's Mac) |
 | B | Done 2026-12-22: gate holds (a real task queued over MCP, done by cc-agent, checked by agentNet's own test run, one event line, no boss turns in between) |
 | C | Gate holds 2026-12-22 (tests/gates/phase-c.sh): during 5 tasks a busy worker was removed, one added, the network cut for 2 minutes (simulated inside the fake workers) and a quota hit; all 5 ended done, none lost, none finished twice or ran twice at once. Also on real workers: a busy worker removed and its task finished by another, re-adopted while the service ran, and a real --resume follow-up. |
-| D | Gate holds 2026-12-22: 68,162 boss input tokens per merged task (gate 10 million), 0 check-ins that found nothing, median 11 s to a verdict (gate 5 minutes), on ten small tasks. D1 to D10 done. D11 and D12 close two gaps found afterwards |
+| D | Gate holds 2026-12-22: 68,162 boss input tokens per merged task (gate 10 million), 0 check-ins that found nothing, median 11 s to a verdict (gate 5 minutes), on ten small tasks. D1 to D10 done. D11 to D13 close gaps found afterwards |
 
 ## Phase A: Foundation (about 21.5 h)
 
@@ -157,5 +157,6 @@ Exit: the chaos run in the gate, with each task's end state in C6's status.
 | D10 | A limit on collected diffs | A diff over a set size (an unignored `node_modules`, say) ends the task with a clear reason, quickly and without the service reading all of it into memory; a test covers it | 1 h | done 2026-12-22: tests/regressions/big-diff.sh: 64 MB of packages fail the task in about 2 s with the reason; the service levels off at 96 MB of memory over eight such tasks (207 MB after one before) | core | |
 | D11 | `agentNet logs <task>` | It prints a task's messages, tool calls and how each run ended in readable form while the task runs and after, with nothing in it able to control the terminal; the help promised it since B1 but it was never built; unit and scenario tests | 1 h | doing | cli | |
 | D12 | A worker can ask a question | A worker that needs a decision stops with a question; the task goes to needs-input with its changes kept, the boss gets one event line, and an answer continues the same conversation; a scenario test and one real task show it | 2 h | doing | core | |
+| D13 | Checks don't share test ports | Tasks that finish together are checked at the same time without one failing the other's tests, `agentNet verify` can run next to the service, and deleting a check's folder doesn't hold up the workers; a scenario test covers the first two | 2 h | done 2026-12-22: each check has its own 20 ports, up to 8 checks at once, and the service runs every check while it's up; tests/scenarios/checks.sh passes 9 checks, and on the old code two such tasks failed with "Address already in use" | core | |
 
 Exit: the gate above, with the measured numbers in D5's status.

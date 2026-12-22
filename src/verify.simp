@@ -1,9 +1,9 @@
 // agentNet checks a task's work itself (PLAN.md B4): the diff is applied to
 // a fresh clone at the task's base and the task's test command runs there,
-// in the verifier's own sandbox, which has no logins and its own test
-// ports. Every check gets a home of its own, deleted afterwards: a test is
+// in the verifier's own sandbox, which has no logins. Every check has test
+// ports of its own, so checks can run at the same time. Every check gets a home of its own, deleted afterwards: a test is
 // the worker's code, and nothing it leaves may take part in another check.
-// Two jobs: prepare (clone and apply) and test. A diff that doesn't
+// Three jobs: prepare (clone and apply), test, and clear (delete the home). A diff that doesn't
 // apply, a failing test and a timeout all end as failed, with the last
 // lines of the output.
 
@@ -19,7 +19,8 @@ import "workers.simp";
 
 struct Verify {
     task_id: int,
-    stage: str,     // prepare, test
+    stage: str,     // prepare, test, clear
+    port_lo: int,
     job: Job,
     t: Task,
     home: str,
@@ -34,9 +35,30 @@ fn verify_home(dir: str, id: int) -> (str, error) {
     return h, re;
 }
 
-// The check is over: delete its home.
-fn verify_clear(v: Verify) {
-    if (v.home != "") { let _d = box_delete(v.home, verify_port_lo(), "verifier"); }
+// The check is over: start deleting its home. Returns whether there's a
+// job to wait for.
+fn verify_clear(v_in: Verify) -> (Verify, bool) {
+    let mut v = v_in;
+    v.stage = "clear";
+    v.job = job_none();
+    if (v.home == "") { return v, false; }
+    let mut cmd = list str;
+    push(cmd, "/bin/rm");
+    push(cmd, "-rf");
+    push(cmd, v.home);
+    let (j, e) = job_start(v.home, v.port_lo, "verifier", list str, cmd, 600000);
+    if (e != ok) { return v, false; }
+    v.job = j;
+    return v, true;
+}
+
+// Stop a check whose verdict nobody wants any more.
+fn verify_drop(v: Verify) -> (Verify, bool) {
+    if (v.stage == "clear") { return v, true; }
+    let _s = job_stop(v.job, 9);
+    let (_j, _c) = job_finish(v.job);
+    let (v2, going) = verify_clear(v);
+    return v2, going;
 }
 
 // Homes left by checks that never ended (agentNet was killed) and are
@@ -86,14 +108,14 @@ fn verify_record(db: Db, dir: str, id: int, verdict: str, log: str) {
 }
 
 // Start checking task t. Fails at once only if the job can't start.
-fn verify_start(dir: str, t: Task) -> (Verify, error) {
-    let mut v = Verify { task_id: t.id, stage: "prepare", job: job_none(), t: t, home: "", vrepo: "" };
+fn verify_start(dir: str, t: Task, port_lo: int) -> (Verify, error) {
+    let mut v = Verify { task_id: t.id, stage: "prepare", port_lo: port_lo, job: job_none(), t: t, home: "", vrepo: "" };
     let (home, he) = verify_home(dir, t.id);
     if (he != ok) { return v, he; }
     v.home = home;
     v.vrepo = home + "/repo";
     let (tdir, te) = real_path(dir + "/tasks/" + str(t.id));
-    if (te != ok) { verify_clear(v); return v, te; }
+    if (te != ok) { let (_v, _g) = verify_clear(v); return v, te; }
     let mut cmd = list str;
     push(cmd, "/bin/sh");
     push(cmd, "-c");
@@ -108,18 +130,24 @@ fn verify_start(dir: str, t: Task) -> (Verify, error) {
     let mut reads = list str;
     push(reads, t.repo);
     push(reads, tdir);
-    let (j, je) = job_start(home, verify_port_lo(), "verifier", reads, cmd, 600000);
-    if (je != ok) { verify_clear(v); return v, je; }
+    let (j, je) = job_start(home, port_lo, "verifier", reads, cmd, 600000);
+    if (je != ok) { let (_v, _g) = verify_clear(v); return v, je; }
     v.job = j;
     return v, ok;
 }
 
 // Call when v's job is done (or late). Moves on to the test, or records
-// the verdict. Returns the updated check and whether it's still going.
+// the verdict and starts deleting the check's home (stage clear). Returns
+// the updated check and whether it's still going.
 fn verify_advance(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
+    if (v_in.stage == "clear") {
+        let (_j, _c) = job_finish(v_in.job);
+        return v_in, false;
+    }
     let (v, going) = verify_next(db, dir, v_in);
-    if (!going) { verify_clear(v); }
-    return v, going;
+    if (going) { return v, true; }
+    let (v2, clearing) = verify_clear(v);
+    return v2, clearing;
 }
 
 fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
@@ -143,7 +171,7 @@ fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
         push(cmd, "sh");
         push(cmd, v.vrepo);
         push(cmd, v.t.test_cmd);
-        let (tj, te) = job_start(v.home, verify_port_lo(), "verifier", list str, cmd, 1200000);
+        let (tj, te) = job_start(v.home, v.port_lo, "verifier", list str, cmd, 1200000);
         if (te != ok) {
             verify_record(db, dir, v.task_id, "failed: couldn't start the test: " + te.msg, output);
             return v, false;
@@ -162,13 +190,14 @@ fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
     return v, false;
 }
 
-// Check task t now and wait for the verdict (agentNet verify).
+// Check task t here and wait for the verdict (agentNet verify, when no
+// service is running to do it).
 fn verify_now(db: Db, dir: str, t: Task) -> str {
     if (t.test_cmd == "") {
         verify_record(db, dir, t.id, "skipped: the task has no test command", "");
         return "skipped: the task has no test command";
     }
-    let (v0, se) = verify_start(dir, t);
+    let (v0, se) = verify_start(dir, t, verify_port_lo());
     if (se != ok) {
         verify_record(db, dir, t.id, "failed: couldn't start the check: " + se.msg, "");
         return "failed: couldn't start the check: " + se.msg;
