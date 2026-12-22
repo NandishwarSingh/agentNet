@@ -9,7 +9,9 @@ the worker talking about rate limits isn't a limit: failed
 killed by a signal: crash
 exit 0 without a result: crash
 bad model: failed
-max tries: connection 5, crash 3
+command-code not found: setup
+a tool's exit 127 after a session started: failed
+max tries: connection 5, crash 3, setup 2
 pause for 'Try again in 2 minutes.': 120000
 pause for 'resets in 3 hours': 10800000
 pause for 'retry after 45': 45000

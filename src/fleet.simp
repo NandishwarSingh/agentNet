@@ -10,6 +10,7 @@ import "tasks.simp";
 import "workers.simp";
 import "workspace.simp";
 import "service.simp";
+import "procs.simp";
 import "../.toolchain/simple/lib/strings.simp";
 
 // The task running on `name`, if any.

@@ -26,6 +26,11 @@ only means the worker finished: the check's verdict is stored next to it and
 reported as its own event. There is also a `needs-input` state, which
 `agentNet answer` accepts, but nothing puts a task in it yet.
 
+A task is `running` from the moment a worker claims it: while its workspace
+is made, while Command Code works, and while its changes are collected. The
+service watches all three without waiting for any of them, so a big clone
+doesn't hold up the other workers.
+
 Cancelling a running task marks it cancelled straight away; the service
 stops the worker's run within a second, records it in the runs table as
 cancelled, and the worker is free for the next task.
@@ -34,7 +39,7 @@ cancelled, and the worker is free for the next task.
 
 The service loops about twice a second. Each idle worker in the `ready` state
 takes the oldest queued task that is either for any worker or pinned to it
-(`--worker`), as long as fewer than `max-workers` runs are going (4 unless you
+(`--worker`), as long as fewer than `max-workers` tasks are running (4 unless you
 `agentNet set max-workers N`, from 1 to 64). A task waiting out a retry delay
 isn't claimed until the delay is over. Workers that are `needs-login`,
 `paused` or being removed get nothing.
@@ -108,6 +113,20 @@ blocks, so a test that compiles through Xcode may fail in the check.
 
 A task without a test command is reported as done but not checked.
 
+## Failures
+
+Some failures are handled without the boss:
+
+- A lost connection or a crash is retried on the count for its own kind, so
+  three lost connections don't use up a task's crash retries. An answer from
+  the boss starts the counts over.
+- A usage limit pauses the worker, and another one continues the task.
+- When the workspace can't be made or Command Code can't start, the worker is
+  taken to be broken: it's paused for 30 minutes, the boss gets a worker-down
+  line, and the task goes to another worker. If the task can't be started a
+  second time either, it fails. A task whose repo or base commit is gone
+  fails at once and pauses nobody.
+
 ## Events
 
 `agentNet events` prints a line for each of these and nothing else:
@@ -161,7 +180,10 @@ with `partial.diff` applied and the handoff note in its prompt.
 | The test command | 20 minutes |
 | Connection retries | 5 tries, waiting 30 s, 1, 2 and 4 min |
 | Crash retries | 3 tries, waiting 5 s and 10 s |
+| Tries at starting a task | 2, the first one pausing the worker for 30 minutes |
 | Usage limit pause | the reset time in the message, or 30 minutes |
+| Collecting the changes | 2 minutes |
+| A task's changes, as a diff | 10 MB; over that the task fails, since it's nearly always packages or build output missing from `.gitignore` |
 | Diff shown by `task_result` | 100,000 bytes (the file has all of it) |
 
 ## Files

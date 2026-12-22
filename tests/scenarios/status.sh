@@ -75,7 +75,7 @@ row '^9 +cancelled +- +- ' && ok "a task cancelled before it ran" || no "cancell
 "$bin" events > /dev/null 2>&1 &
 other=$!
 sleep 0.3
-start=$(ps -o lstart= -p "$other" | sed 's/^ *//; s/ *$//')
+start=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$other" | sed 's/^ *//; s/ *$//')
 db "INSERT INTO service (id, pid, started_at) VALUES (1, $other, $now - 3720000);
     INSERT INTO boss (id, pid, proc_start, started_at) VALUES (1, $other, '$start', $now - 60000)"
 run status

@@ -1,6 +1,8 @@
 // The background service: it hands queued tasks to idle workers, one task
-// per worker at a time, watches every run with poll, and records how each
-// one ends. agentNet up starts it, agentNet down stops it.
+// per worker at a time, and watches everything it started with poll: the
+// workers' tasks (work.simp), the checks (verify.simp) and login checks.
+// Nothing in the loop waits for a job. agentNet up starts it, agentNet
+// down stops it.
 //
 // At most one service runs per state folder: the service table holds its
 // pid, claimed in a transaction, and a stale pid (no such process, or not
@@ -28,6 +30,8 @@ import "failures.simp";
 import "jobs.simp";
 import "settings.simp";
 import "fleet.simp";
+import "procs.simp";
+import "work.simp";
 
 extern fn getpid() -> i32;
 extern fn setsid() -> i32;
@@ -36,33 +40,6 @@ fn my_pid() -> int {
     let mut p = i32(0);
     unsafe { p = getpid(); }
     return int(p);
-}
-
-// Is `pid` a live agentNet process?
-fn is_agentnet(pid: int) -> bool {
-    if (pid <= 0) { return false; }
-    if (proc_kill(pid, 0) != ok) { return false; }
-    let mut a = list str;
-    push(a, "-o");
-    push(a, "comm=");
-    push(a, "-p");
-    push(a, str(pid));
-    let (out, code, e) = proc_run("ps", a, list str);
-    if (e != ok || code != 0) { return false; }
-    let comm = str_trim(out);
-    return str_ends_with(comm, "agentNet") || str_ends_with(comm, "agentnet");
-}
-
-// The pid of the running service, or 0.
-fn service_pid(db: Db) -> int {
-    let (st, pe) = db_prepare(db, "SELECT pid FROM service WHERE id = 1");
-    if (pe != ok) { return 0; }
-    let (rc, se) = step(st);
-    let mut pid = 0;
-    if (se == ok && rc == sqlite_step_row()) { pid = column_int(st, 0); }
-    let _f = finalize(st);
-    if (pid > 0 && !is_agentnet(pid)) { return 0; }
-    return pid;
 }
 
 // Claim the service slot for this process. Fails if a live service has it.
@@ -74,10 +51,11 @@ fn service_claim(db: Db) -> error {
         let _r = db_exec(db, "ROLLBACK");
         return fail("agentNet is already running (pid " + str(other) + ")");
     }
-    let (st, pe) = db_prepare(db, "INSERT OR REPLACE INTO service (id, pid, started_at) VALUES (1, ?, ?)");
+    let (st, pe) = db_prepare(db, "INSERT OR REPLACE INTO service (id, pid, started_at, proc_start) VALUES (1, ?, ?, ?)");
     if (pe != ok) { let _r = db_exec(db, "ROLLBACK"); return pe; }
     let _1 = bind_int(st, 1, my_pid());
     let _2 = bind_int(st, 2, unix_ms());
+    let _3 = bind_text(st, 3, proc_start(my_pid()));
     let (_rc, se) = step(st);
     let _f = finalize(st);
     if (se != ok) { let _r = db_exec(db, "ROLLBACK"); return se; }
@@ -90,92 +68,6 @@ fn service_release(db: Db) {
     let _b = bind_int(st, 1, my_pid());
     let (_rc, _se) = step(st);
     let _f = finalize(st);
-}
-
-fn slog(dir: str, msg: str) {
-    let _e = append_file(dir + "/service.log", utc_iso(unix_ms()) + " " + msg + "\n");
-}
-
-struct Active {
-    worker: str,
-    task_id: int,
-    h: RunHandle,
-    w: Worker,
-    t: Task,
-    model: str,
-    started_at: int,    // unix ms
-}
-
-// One row per run in the runs table, whatever its end: kind is ok,
-// failed, connection, quota, crash, removed or stopped.
-fn record_run(db: Db, a: Active, r: RunResult, kind: str) {
-    let (st, pe) = db_prepare(db, "INSERT INTO runs (task_id, worker, model, started_at, finished_at, outcome, kind, turns, tool_calls, tokens_in, tokens_out, cache_read, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    if (pe != ok) { return; }
-    let now = unix_ms();
-    let _1 = bind_int(st, 1, a.task_id);
-    let _2 = bind_text(st, 2, a.worker);
-    let _3 = bind_text(st, 3, a.model);
-    let _4 = bind_int(st, 4, a.started_at);
-    let _5 = bind_int(st, 5, now);
-    let _6 = bind_text(st, 6, r.outcome);
-    let _7 = bind_text(st, 7, kind);
-    let _8 = bind_int(st, 8, r.turns);
-    let _9 = bind_int(st, 9, r.tool_calls);
-    let _10 = bind_int(st, 10, r.tokens_in);
-    let _11 = bind_int(st, 11, r.tokens_out);
-    let _12 = bind_int(st, 12, r.cache_read);
-    let _13 = bind_int(st, 13, now - a.started_at);
-    let (_rc, _se) = step(st);
-    let _f = finalize(st);
-}
-
-// What a finished run means for its task: its changes are collected as a
-// diff (even after a failure, so partial work isn't lost), then the task
-// moves to done or failed.
-fn finish_task(db: Db, dir: str, a: Active, r: RunResult) {
-    let mut cols = list str;
-    push(cols, "session");
-    push(cols, r.session);
-    push(cols, "answer");
-    push(cols, "");
-    let (diff, de) = ws_diff(a.w, a.t);
-    let mut diff_note = "";
-    if (de != ok) {
-        diff_note = "; changes not collected: " + de.msg;
-    } else {
-        let dpath = dir + "/tasks/" + str(a.task_id) + "/changes.diff";
-        let we = write_file(dpath, diff);
-        if (we != ok) {
-            diff_note = "; couldn't save the diff: " + we.msg;
-        } else {
-            push(cols, "diff_path");
-            push(cols, dpath);
-            // it holds everything now; an older attempt's partial work must
-            // not come back when the task is sent on
-            let _p = remove_file(dir + "/tasks/" + str(a.task_id) + "/partial.diff");
-            let _h = remove_file(dir + "/tasks/" + str(a.task_id) + "/handoff.txt");
-            diff_note = "; " + str(diff_files(diff)) + " file(s) changed";
-        }
-    }
-    let mut to = "done";
-    let mut text = r.final_text;
-    if (r.outcome != "done") {
-        to = "failed";
-        text = r.outcome + " (exit " + str(r.exit_code) + ")";
-        if (r.stderr != "") { text = text + ": " + r.stderr; }
-        if (r.final_text != "") { text = text + "\nlast text: " + r.final_text; }
-    }
-    push(cols, "result");
-    push(cols, text);
-    let mut detail = r.outcome + ", " + str(r.turns) + " turns, " + str(r.tool_calls) + " tool calls, " +
-        str(r.tokens_in) + " tokens in, " + str(r.tokens_out) + " out, command-code " + r.cc_version + diff_note;
-    if (r.blocked > 0) {
-        detail = detail + "; " + str(r.blocked) + " action(s) blocked by the sandbox";
-        let _b = event_add(db, "blocked", a.task_id, a.worker, str(r.blocked) + " action(s) blocked by the sandbox:\n" + r.blocked_what);
-    }
-    let me = task_move_set(db, a.task_id, "running", to, cols, detail);
-    if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't record the end: " + me.msg); return; }
-    slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + to + " (" + detail + ")");
 }
 
 // Start checking a done task, or record why it isn't checked.
@@ -214,179 +106,6 @@ fn unverified(db: Db) -> list int {
     }
     let _f = finalize(st);
     return ids;
-}
-
-// Give each idle, logged-in worker its next task.
-fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
-    let mut active = active_in;
-    let (ws, le) = worker_list(db);
-    if (le != ok) { slog(dir, "can't list workers: " + le.msg); return active; }
-    let limit = max_workers(db);
-    for (i in 0..len(ws)) {
-        if (len(active) >= limit) { break; }
-        let w = ws[i];
-        if (w.state != "ready") { continue; }
-        let mut busy = false;
-        for (k in 0..len(active)) { if (active[k].worker == w.name) { busy = true; } }
-        if (busy) { continue; }
-        let (t, got, ce) = task_claim(db, w.name);
-        if (ce != ok) { slog(dir, "claim for " + w.name + ": " + ce.msg); continue; }
-        if (!got) { continue; }
-        let tdir = dir + "/tasks/" + str(t.id);
-        let _m = mkdir_p(tdir);
-        // a reply to this worker's own earlier run continues that conversation
-        // in the workspace it left, as long as both are still there
-        let resume = t.answer != "" && t.session != "" && t.want_worker == w.name && is_dir(ws_repo(w.sandbox, t.id));
-        let mut ws = ws_repo(w.sandbox, t.id);
-        let mut prompt = "";
-        if (resume) {
-            prompt = "The boss read what you did on this task and replied:\n" + t.answer +
-                "\n\nYou're in the same repository with your changes so far. Make the changes asked for, " +
-                "then reply with a short summary of what you changed.";
-        } else {
-            let (ws2, pe) = ws_prepare(w, t);
-            if (pe != ok) {
-                let mut cols = list str;
-                push(cols, "result");
-                push(cols, pe.msg);
-                let _f = task_move_set(db, t.id, "running", "failed", cols, pe.msg);
-                slog(dir, "task " + str(t.id) + " on " + w.name + ": " + pe.msg);
-                continue;
-            }
-            ws = ws2;
-            let mut ape = ws_apply_partial(dir, w, t);
-            let mut handoff = "";
-            if (ape == ok) { handoff = handoff_note(dir, t.id); }
-            if (t.answer != "" && !path_exists(tdir + "/partial.diff")) {
-                // continuing someone else's finished attempt: start from its changes
-                ape = ws_apply_saved(dir, w, t, "changes.diff");
-                if (ape == ok) { handoff = "An earlier attempt at this task left the changes that are already applied in this repository.\n"; }
-            }
-            if (ape != ok) { slog(dir, "task " + str(t.id) + ": starting over: " + ape.msg); }
-            prompt = task_prompt(t, ws, handoff);
-            if (t.answer != "") { prompt = prompt + "\n\nThe boss looked at the last attempt and answered:\n" + t.answer; }
-        }
-        let mut o = run_opts();
-        o.model = w.model;
-        if (t.model != "") { o.model = t.model; }
-        o.effort = w.effort;
-        if (t.effort != "") { o.effort = t.effort; }
-        o.log_path = tdir + "/events.ndjson";
-        o.dir = ws;
-        if (resume) { o.resume = t.session; }
-        let (h, se) = run_start(w.name, w.sandbox, w.port_lo, prompt, o);
-        if (se != ok) {
-            let mut cols = list str;
-            push(cols, "result");
-            push(cols, "couldn't start: " + se.msg);
-            let _f = task_move_set(db, t.id, "running", "failed", cols, se.msg);
-            slog(dir, "task " + str(t.id) + " on " + w.name + ": couldn't start: " + se.msg);
-            continue;
-        }
-        push(active, Active { worker: w.name, task_id: t.id, h: h, w: w, t: t, model: o.model, started_at: unix_ms() });
-        if (resume) { slog(dir, "task " + str(t.id) + " continued on " + w.name + " (same conversation)"); }
-        else { slog(dir, "task " + str(t.id) + " started on " + w.name); }
-    }
-    return active;
-}
-
-// Take a running task off its worker: stop the run (SIGTERM, then SIGKILL
-// after 5 s), keep its partial work, put the task back in the queue.
-fn take_off(db: Db, dir: str, a_in: Active, reason: str) {
-    let mut a = a_in;
-    let _s = run_stop(a.h, 15);
-    let deadline = now_ms() + 5000;
-    while (run_open(a.h) && now_ms() < deadline) {
-        let mut fds = list int;
-        push(fds, a.h.out_fd);
-        push(fds, a.h.err_fd);
-        let (rev, pe) = poll_fds(fds, 100);
-        if (pe != ok) { break; }
-        a.h = run_step(a.h, rev[0], rev[1]);
-    }
-    if (run_open(a.h)) { let _k = run_stop(a.h, 9); }
-    let r = run_finish(a.h);
-    record_run(db, a, r, "removed");
-    let mut said = r.last_text;
-    if (r.cur_text != "") { said = r.cur_text; }
-    let me = save_partial(db, dir, a.w, a.t, said, reason);
-    if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't requeue: " + me.msg); return; }
-    slog(dir, "task " + str(a.task_id) + " taken off " + a.worker + " (" + reason + "), back in the queue with its partial work");
-}
-
-// A run ended in a failure worth handling without the boss (see
-// failures.simp): keep its partial work and requeue the task, pausing the
-// worker after a limit, or give up and fail the task after too many tries.
-fn handle_failure(db: Db, dir: str, a: Active, r: RunResult, kind: str) {
-    let mut said = r.last_text;
-    if (r.cur_text != "") { said = r.cur_text; }
-    let mut msg = str_trim(r.error_text);
-    if (msg == "") { msg = str_trim(r.stderr); }
-    if (msg == "") { msg = "exit " + str(r.exit_code); }
-    let first = first_line_of(msg);
-    if (kind == "quota") {
-        let until = unix_ms() + pause_ms(msg);
-        let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'paused', paused_until = ? WHERE name = ? AND state = 'ready'");
-        if (pe == ok) {
-            let _1 = bind_int(st, 1, until);
-            let _2 = bind_text(st, 2, a.worker);
-            let (_rc, _se) = step(st);
-            let _f = finalize(st);
-        }
-        let _e = event_add(db, "worker-down", 0, a.worker, "paused until " + utc_iso(until) + ": " + first);
-        let me = save_partial(db, dir, a.w, a.t, said, "worker " + a.worker + " hit a usage limit");
-        if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't requeue: " + me.msg); }
-        slog(dir, a.worker + " paused until " + utc_iso(until) + " (" + first + "); task " + str(a.task_id) + " back in the queue");
-        return;
-    }
-    let (t, _found, _ge) = task_get(db, a.task_id);
-    let attempt = t.attempts + 1;
-    let limit = max_attempts(kind);
-    if (attempt >= limit) {
-        let mut cols = list str;
-        push(cols, "session");
-        push(cols, r.session);
-        push(cols, "result");
-        push(cols, "gave up after " + str(limit) + " tries (" + kind + "): " + msg);
-        let me = task_move_set(db, a.task_id, "running", "failed", cols, "gave up after " + str(limit) + " tries (" + kind + "): " + first);
-        if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't fail it: " + me.msg); }
-        slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": gave up after " + str(limit) + " tries (" + kind + ")");
-        return;
-    }
-    let delay = retry_delay_ms(kind, attempt);
-    let mut why = "the connection to the model dropped";
-    if (kind == "crash") { why = "the run crashed (exit " + str(r.exit_code) + ")"; }
-    let me = save_partial(db, dir, a.w, a.t, said, why + ", try " + str(attempt) + " of " + str(limit - 1));
-    if (me != ok) { slog(dir, "task " + str(a.task_id) + ": couldn't requeue: " + me.msg); return; }
-    let re = task_retry_later(db, a.task_id, unix_ms() + delay);
-    if (re != ok) { slog(dir, "task " + str(a.task_id) + ": " + re.msg); }
-    slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + why + "; trying again in " + str(delay / 1000) + " s");
-}
-
-fn first_line_of(s: str) -> str {
-    let nl = str_find(s, "\n");
-    if (nl < 0) { return s; }
-    return substr(s, 0, nl);
-}
-
-// Tasks cancelled while they run (agentNet cancel, or the boss's
-// task_cancel): their run is stopped, so it spends nothing more and the
-// worker is free for the next task.
-fn handle_cancels(db: Db, dir: str, active: list Active) -> list Active {
-    let mut still = list Active;
-    for (k in 0..len(active)) {
-        let a = active[k];
-        let (t, found, ge) = task_get(db, a.task_id);
-        if (ge == ok && (!found || t.state == "cancelled")) {
-            if (run_open(a.h)) { let _k = run_stop(a.h, 9); }
-            let r = run_finish(a.h);
-            record_run(db, a, r, "cancelled");
-            slog(dir, "task " + str(a.task_id) + " was cancelled; stopped its run on " + a.worker);
-        } else {
-            push(still, a);
-        }
-    }
-    return still;
 }
 
 // A worker added without a login stays needs-login until Command Code is
@@ -462,39 +181,6 @@ fn unpause(db: Db, dir: str) {
     if (db_changes(db) > 0) { slog(dir, str(db_changes(db)) + " paused worker(s) ready again"); }
 }
 
-// Workers being removed: their run is taken off and the worker row goes.
-fn handle_removals(db: Db, dir: str, active: list Active) -> list Active {
-    let mut still = list Active;
-    for (k in 0..len(active)) {
-        let a = active[k];
-        let (w, found, ge) = worker_get(db, a.worker);
-        if (ge == ok && (!found || w.state == "removing")) {
-            take_off(db, dir, a, "worker " + a.worker + " was removed");
-        } else {
-            push(still, a);
-        }
-    }
-    // none of them has a run now, whether it was taken off just above or
-    // ended by itself first
-    let (ws, le) = worker_list(db);
-    if (le != ok) { return still; }
-    for (i in 0..len(ws)) {
-        if (ws[i].state != "removing") { continue; }
-        let (t, busy) = running_task_on(db, ws[i].name);
-        if (busy) {
-            // its end couldn't be recorded: requeue it before the worker goes
-            if (save_partial(db, dir, ws[i], t, "", "worker " + ws[i].name + " was removed") != ok) { continue; }
-        }
-        let (st, pe) = db_prepare(db, "DELETE FROM workers WHERE name = ? AND state = 'removing'");
-        if (pe != ok) { continue; }
-        let _b = bind_text(st, 1, ws[i].name);
-        let (_rc, se) = step(st);
-        let _f = finalize(st);
-        if (se == ok) { unpin_tasks(db, ws[i].name); }
-    }
-    return still;
-}
-
 // Checks of tasks that were sent back or cancelled meanwhile are stopped.
 fn drop_stale_checks(db: Db, verifies: list Verify) -> list Verify {
     let mut still = list Verify;
@@ -511,62 +197,12 @@ fn drop_stale_checks(db: Db, verifies: list Verify) -> list Verify {
     return still;
 }
 
-// Tasks marked running that no run in `active` is working on, from before a
-// restart or because the end of their run couldn't be written: keep their
-// partial work from the workspace in the worker's home, and requeue them.
-fn recover_running(db: Db, dir: str, active: list Active, why: str) -> int {
-    let (ts, le) = task_list(db, "running");
-    if (le != ok) { return 0; }
-    let mut n = 0;
-    for (i in 0..len(ts)) {
-        let mut live = false;
-        for (k in 0..len(active)) { if (active[k].task_id == ts[i].id) { live = true; } }
-        if (live) { continue; }
-        let (w, found, _ge) = worker_get(db, ts[i].worker);
-        let mut me = ok;
-        if (found) { me = save_partial(db, dir, w, ts[i], "", why); }
-        else { me = task_move(db, ts[i].id, "running", "queued", why); }
-        if (me == ok) { n = n + 1; }
-    }
-    return n;
-}
-
 // Stop every check; they run again at the next start.
 fn stop_verifies(verifies: list Verify) {
     for (k in 0..len(verifies)) {
         let _s = job_stop(verifies[k].job, 9);
         let (_j, _c) = job_finish(verifies[k].job);
         verify_clear(verifies[k]);
-    }
-}
-
-// Stop every run, give their tasks back to the queue.
-fn stop_all(db: Db, dir: str, active: list Active) {
-    for (k in 0..len(active)) { let _s = run_stop(active[k].h, 15); }
-    let deadline = now_ms() + 5000;
-    let mut left = active;
-    while (now_ms() < deadline) {
-        let mut any = false;
-        for (k in 0..len(left)) {
-            if (run_open(left[k].h)) {
-                any = true;
-                let mut fds = list int;
-                push(fds, left[k].h.out_fd);
-                push(fds, left[k].h.err_fd);
-                let (rev, _pe) = poll_fds(fds, 100);
-                left[k].h = run_step(left[k].h, rev[0], rev[1]);
-            }
-        }
-        if (!any) { break; }
-    }
-    for (k in 0..len(left)) {
-        if (run_open(left[k].h)) { let _k = run_stop(left[k].h, 9); }
-        let r = run_finish(left[k].h);
-        record_run(db, left[k], r, "stopped");
-        let mut said = r.last_text;
-        if (r.cur_text != "") { said = r.cur_text; }
-        let me = save_partial(db, dir, left[k].w, left[k].t, said, "the service stopped");
-        if (me == ok) { slog(dir, "task " + str(left[k].task_id) + " back in the queue with its partial work (service stopping)"); }
     }
 }
 
@@ -587,9 +223,8 @@ fn cmd_serve(args: list str) -> int {
     // away from the terminal agentNet up ran in, so no worker inherits it
     unsafe { let _sid = setsid(); }
     verify_clear_old(dir);
-    let n = recover_running(db, dir, list Active, "requeued after a restart");
-    slog(dir, "service started, pid " + str(my_pid()) + "; requeued " + str(n) + " task(s) left running");
-    let mut active = list Active;
+    slog(dir, "service started, pid " + str(my_pid()));
+    let mut active = recover_running(db, dir, list Active, "requeued after a restart");
     let mut verifies = list Verify;
     let pending = unverified(db);
     for (k in 0..len(pending)) { verifies = begin_verify(db, dir, verifies, pending[k]); }
@@ -600,14 +235,13 @@ fn cmd_serve(args: list str) -> int {
         active = handle_removals(db, dir, active);
         active = handle_cancels(db, dir, active);
         verifies = drop_stale_checks(db, verifies);
-        let lost = recover_running(db, dir, active, "requeued: the end of its run couldn't be recorded");
-        if (lost > 0) { slog(dir, "requeued " + str(lost) + " task(s) whose run ended unrecorded"); }
+        active = recover_running(db, dir, active, "requeued: the end of its run couldn't be recorded");
         active = assign(db, dir, active);
         if (!lc.running && unix_ms() >= lc.next_at) { lc = login_check_start(db, dir, lc); }
         let mut fds = list int;
         for (k in 0..len(active)) {
-            push(fds, active[k].h.out_fd);
-            push(fds, active[k].h.err_fd);
+            push(fds, work_out_fd(active[k]));
+            push(fds, work_err_fd(active[k]));
         }
         for (k in 0..len(verifies)) {
             push(fds, verifies[k].job.out_fd);
@@ -633,20 +267,12 @@ fn cmd_serve(args: list str) -> int {
         let mut still = list Active;
         for (k in 0..len(active)) {
             let mut a = active[k];
-            if (len(rev) > 0 && pe == ok) { a.h = run_step(a.h, rev[2 * k], rev[2 * k + 1]); }
-            if (!run_open(a.h) || run_late(a.h)) {
-                let r = run_finish(a.h);
-                let kind = failure_kind(r);
-                record_run(db, a, r, kind);
-                if (kind == "connection" || kind == "quota" || kind == "crash") {
-                    handle_failure(db, dir, a, r, kind);
-                } else {
-                    finish_task(db, dir, a, r);
-                    if (r.outcome == "done") { verifies = begin_verify(db, dir, verifies, a.task_id); }
-                }
-            } else {
-                push(still, a);
-            }
+            if (len(rev) > 0 && pe == ok) { a = work_step(a, rev[2 * k], rev[2 * k + 1]); }
+            if (!work_over(a)) { push(still, a); continue; }
+            let (next, going) = work_advance(db, dir, a);
+            if (going) { push(still, next); continue; }
+            let (t, found, ge) = task_get(db, a.task_id);
+            if (ge == ok && found && t.state == "done" && t.verify == "") { verifies = begin_verify(db, dir, verifies, a.task_id); }
         }
         let base = 2 * len(active);
         let mut vstill = list Verify;
@@ -747,11 +373,12 @@ fn start_service(db: Db, dir: str) -> (int, bool, error) {
 fn stop_service(db: Db) -> (bool, error) {
     let pid = service_pid(db);
     if (pid == 0) { return false, ok; }
+    let started = proc_start(pid);
     let ke = proc_kill(pid, 15);
     if (ke != ok) { return true, ke; }
     let deadline = now_ms() + 20000;
     while (now_ms() < deadline) {
-        if (!is_agentnet(pid)) { return true, ok; }
+        if (proc_start(pid) != started) { return true, ok; }
         sleep_ms(100);
     }
     return true, fail("the service (pid " + str(pid) + ") is still running after 20 s");

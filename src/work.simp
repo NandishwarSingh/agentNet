@@ -1,0 +1,570 @@
+// One worker's work on one task, in three phases that the service watches
+// next to everything else:
+//
+//   setup     make the workspace: clone, checkout, apply saved changes
+//   run       command-code
+//   collect   the diff of what it changed
+//
+// Each phase is a process with two pipes. After every poll the service
+// calls work_step, and work_advance once work_over says the current one
+// has ended. The task is `running` through all three.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/poll.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "tasks.simp";
+import "workers.simp";
+import "runner.simp";
+import "workspace.simp";
+import "failures.simp";
+import "jobs.simp";
+import "settings.simp";
+import "fleet.simp";
+
+fn slog(dir: str, msg: str) {
+    let _e = append_file(dir + "/service.log", utc_iso(unix_ms()) + " " + msg + "\n");
+}
+
+struct Active {
+    worker: str,
+    task_id: int,
+    w: Worker,
+    t: Task,
+    phase: str,       // setup, run, collect
+    step: str,        // of setup: clone, checkout, apply
+    apply: str,       // the saved diff being applied: partial.diff, changes.diff
+    job: Job,         // the setup or collect job
+    h: RunHandle,
+    model: str,
+    started_at: int,  // of the run, unix ms
+    ending: str,      // "" or why the run is being stopped: removed, stopped
+    kill_at: int,     // when a run being stopped gets SIGKILL, now_ms
+    r: RunResult,     // once the run has ended
+    requeue: str,     // for collect: why the task goes back to the queue,
+                      // "" when its run finished
+    retry: str,       // for collect: the failure kind to count, "" for none
+    retry_ms: int,
+}
+
+fn active_new(w: Worker, t: Task) -> Active {
+    return Active { worker: w.name, task_id: t.id, w: w, t: t, phase: "setup", step: "", apply: "", job: job_none(),
+        h: run_handle_none(), model: "", started_at: 0, ending: "", kill_at: 0, r: run_result_empty(), requeue: "", retry: "", retry_ms: 0 };
+}
+
+fn work_out_fd(a: Active) -> int {
+    if (a.phase == "run") { return a.h.out_fd; }
+    return a.job.out_fd;
+}
+
+fn work_err_fd(a: Active) -> int {
+    if (a.phase == "run") { return a.h.err_fd; }
+    return a.job.err_fd;
+}
+
+fn work_step(a_in: Active, rev_out: int, rev_err: int) -> Active {
+    let mut a = a_in;
+    if (a.phase != "run") { a.job = job_step(a.job, rev_out, rev_err); return a; }
+    a.h = run_step(a.h, rev_out, rev_err);
+    if (a.ending != "" && a.kill_at > 0 && now_ms() >= a.kill_at) {
+        let _k = run_stop(a.h, 9);
+        a.kill_at = 0;
+    }
+    return a;
+}
+
+// Has the current phase's process ended, or run out of time?
+fn work_over(a: Active) -> bool {
+    if (a.phase == "run") { return !run_open(a.h) || run_late(a.h); }
+    return !job_open(a.job) || job_late(a.job);
+}
+
+// One row per run in the runs table, whatever its end: kind is ok,
+// failed, connection, quota, crash, removed, stopped or cancelled.
+fn record_run(db: Db, a: Active, r: RunResult, kind: str) {
+    let (st, pe) = db_prepare(db, "INSERT INTO runs (task_id, worker, model, started_at, finished_at, outcome, kind, turns, tool_calls, tokens_in, tokens_out, cache_read, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    if (pe != ok) { return; }
+    let now = unix_ms();
+    let _1 = bind_int(st, 1, a.task_id);
+    let _2 = bind_text(st, 2, a.worker);
+    let _3 = bind_text(st, 3, a.model);
+    let _4 = bind_int(st, 4, a.started_at);
+    let _5 = bind_int(st, 5, now);
+    let _6 = bind_text(st, 6, r.outcome);
+    let _7 = bind_text(st, 7, kind);
+    let _8 = bind_int(st, 8, r.turns);
+    let _9 = bind_int(st, 9, r.tool_calls);
+    let _10 = bind_int(st, 10, r.tokens_in);
+    let _11 = bind_int(st, 11, r.tokens_out);
+    let _12 = bind_int(st, 12, r.cache_read);
+    let _13 = bind_int(st, 13, now - a.started_at);
+    let (_rc, _se) = step(st);
+    let _f = finalize(st);
+}
+
+fn log_task(dir: str, a: Active, msg: str) {
+    slog(dir, "task " + str(a.task_id) + " on " + a.worker + ": " + msg);
+}
+
+// Fail the task with `text` as its result.
+fn fail_task(db: Db, dir: str, a: Active, text: str) {
+    let mut cols = list str;
+    if (a.r.session != "") { push(cols, "session"); push(cols, a.r.session); }
+    push(cols, "result");
+    push(cols, text);
+    let me = task_move_set(db, a.task_id, "running", "failed", cols, first_line_of(text));
+    if (me != ok) { log_task(dir, a, "couldn't fail it: " + me.msg); return; }
+    log_task(dir, a, "failed: " + first_line_of(text));
+}
+
+fn first_line_of(s: str) -> str {
+    let nl = str_find(s, "\n");
+    if (nl < 0) { return s; }
+    return substr(s, 0, nl);
+}
+
+// No tasks for this worker until `until`; the boss hears about it.
+fn pause_worker(db: Db, name: str, until: int, why: str) {
+    let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'paused', paused_until = ? WHERE name = ? AND state = 'ready'");
+    if (pe == ok) {
+        let _1 = bind_int(st, 1, until);
+        let _2 = bind_text(st, 2, name);
+        let (_rc, _se) = step(st);
+        let _f = finalize(st);
+    }
+    let _e = event_add(db, "worker-down", 0, name, "paused until " + utc_iso(until) + ": " + why);
+}
+
+// Why no worker could make a workspace for this task, "" if its repo is fine.
+fn source_problem(t: Task) -> str {
+    if (!is_dir(t.repo)) { return "its repo is gone: " + t.repo; }
+    let mut a = list str;
+    push(a, "-C");
+    push(a, t.repo);
+    push(a, "cat-file");
+    push(a, "-e");
+    push(a, t.base + "^{commit}");
+    let (_out, code, e) = proc_run("git", a, list str);
+    if (e != ok) { return ""; }
+    if (code != 0) { return "its base commit " + substr(t.base, 0, 12) + " isn't in " + t.repo + " any more"; }
+    return "";
+}
+
+// The worker couldn't start on the task. If the task's repo is fine that's
+// taken as the worker's problem: it's paused, so it doesn't fail the rest of
+// the queue, and the task goes to another. A task that fails to start twice
+// fails, or a bad one would pause every worker in turn.
+fn setup_failed(db: Db, dir: str, a: Active, msg: str) {
+    let source = source_problem(a.t);
+    if (source != "") { fail_task(db, dir, a, source); return; }
+    if (task_tries(db, a.task_id, "setup") + 1 >= max_attempts("setup")) {
+        fail_task(db, dir, a, "couldn't be started, after " + str(max_attempts("setup")) + " tries: " + msg);
+        return;
+    }
+    let until = unix_ms() + env_int("AGENTNET_PAUSE_MS", 1800000);
+    let first = first_line_of(msg);
+    pause_worker(db, a.worker, until, "it couldn't start task " + str(a.task_id) + ": " + first);
+    let me = task_move(db, a.task_id, "running", "queued", "couldn't start on " + a.worker + ": " + first);
+    if (me != ok) { log_task(dir, a, "couldn't requeue: " + me.msg); return; }
+    let _r = task_retry_later(db, a.task_id, "setup", 0);
+    log_task(dir, a, "couldn't start it (" + first + "); back in the queue, " + a.worker + " paused until " + utc_iso(until));
+}
+
+// Start a worker on a task it has claimed. Returns whether it's under way.
+fn work_start(db: Db, dir: str, w: Worker, t: Task) -> (Active, bool) {
+    let mut a = active_new(w, t);
+    let _m = mkdir_p(task_dir(dir, t.id));
+    // a reply to this worker's own earlier run continues that conversation
+    // in the workspace it left, as long as both are still there
+    if (t.answer != "" && t.session != "" && t.want_worker == w.name && is_dir(ws_repo(w.sandbox, t.id))) {
+        let prompt = "The boss read what you did on this task and replied:\n" + t.answer +
+            "\n\nYou're in the same repository with your changes so far. Make the changes asked for, " +
+            "then reply with a short summary of what you changed.";
+        let (b, going) = begin_run(db, dir, a, prompt, t.session);
+        return b, going;
+    }
+    let _r = remove_file(ws_ready_path(dir, t.id));
+    let (j, e) = ws_clone_start(w, t);
+    if (e != ok) { setup_failed(db, dir, a, e.msg); return a, false; }
+    a.job = j;
+    a.step = "clone";
+    return a, true;
+}
+
+fn begin_run(db: Db, dir: str, a_in: Active, prompt: str, resume: str) -> (Active, bool) {
+    let mut a = a_in;
+    let mut o = run_opts();
+    o.model = a.w.model;
+    if (a.t.model != "") { o.model = a.t.model; }
+    o.effort = a.w.effort;
+    if (a.t.effort != "") { o.effort = a.t.effort; }
+    o.log_path = task_dir(dir, a.task_id) + "/events.ndjson";
+    o.dir = ws_repo(a.w.sandbox, a.task_id);
+    o.resume = resume;
+    let _w = write_file(ws_ready_path(dir, a.task_id), "");
+    let (h, se) = run_start(a.worker, a.w.sandbox, a.w.port_lo, prompt, o);
+    if (se != ok) { setup_failed(db, dir, a, "couldn't start command-code: " + se.msg); return a, false; }
+    a.h = h;
+    a.phase = "run";
+    a.model = o.model;
+    a.started_at = unix_ms();
+    if (resume != "") { slog(dir, "task " + str(a.task_id) + " continued on " + a.worker + " (same conversation)"); }
+    else { slog(dir, "task " + str(a.task_id) + " started on " + a.worker); }
+    return a, true;
+}
+
+// The workspace is ready: run the task in it. `applied` is the saved diff
+// it starts from, "" for none.
+fn begin_fresh_run(db: Db, dir: str, a: Active, applied: str, handoff: str) -> (Active, bool) {
+    let mut note = handoff;
+    if (applied == "changes.diff") { note = "An earlier attempt at this task left the changes that are already applied in this repository.\n"; }
+    let mut prompt = task_prompt(a.t, ws_repo(a.w.sandbox, a.task_id), note);
+    if (a.t.answer != "") { prompt = prompt + "\n\nThe boss looked at the last attempt and answered:\n" + a.t.answer; }
+    let (b, going) = begin_run(db, dir, a, prompt, "");
+    return b, going;
+}
+
+fn advance_setup(db: Db, dir: str, a_in: Active) -> (Active, bool) {
+    let mut a = a_in;
+    let (j, code) = job_finish(a.job);
+    a.job = job_none();
+    if (a.step != "apply" && code != 0) {
+        let mut why = "git exited " + str(code);
+        if (code == -1) { why = "timed out"; }
+        setup_failed(db, dir, a, "couldn't make the workspace (" + why + "): " + str_trim(j.err));
+        return a, false;
+    }
+    if (a.step == "clone") {
+        let (cj, ce) = ws_checkout_start(a.w, a.t);
+        if (ce != ok) { setup_failed(db, dir, a, ce.msg); return a, false; }
+        a.job = cj;
+        a.step = "checkout";
+        return a, true;
+    }
+    if (a.step == "checkout") {
+        let tdir = task_dir(dir, a.task_id);
+        if (path_exists(tdir + "/partial.diff")) { a.apply = "partial.diff"; }
+        else if (a.t.answer != "" && path_exists(tdir + "/changes.diff")) { a.apply = "changes.diff"; }
+        if (a.apply == "") {
+            let (b, going) = begin_fresh_run(db, dir, a, "", handoff_note(dir, a.task_id));
+            return b, going;
+        }
+        let (aj, ae) = ws_apply_start(dir, a.w, a.t, a.apply);
+        if (ae == ok) {
+            a.job = aj;
+            a.step = "apply";
+            return a, true;
+        }
+        log_task(dir, a, "starting over: " + ae.msg);
+        let (b, going) = begin_fresh_run(db, dir, a, "", "");
+        return b, going;
+    }
+    if (code != 0) {
+        log_task(dir, a, "starting over: the saved changes didn't apply: " + str_trim(j.err));
+        let (b, going) = begin_fresh_run(db, dir, a, "", "");
+        return b, going;
+    }
+    let (b, going) = begin_fresh_run(db, dir, a, a.apply, handoff_note(dir, a.task_id));
+    return b, going;
+}
+
+// The run ended. A failure worth handling without the boss (failures.simp)
+// sends the task back to the queue with its partial work, pausing the
+// worker after a limit, or fails it after too many tries.
+fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
+    let mut a = a_in;
+    a.r = run_finish(a.h);
+    a.h = run_handle_none();
+    if (a.ending != "") {
+        record_run(db, a, a.r, a.ending);
+        let (b, going) = begin_collect(db, dir, a);
+        return b, going;
+    }
+    let kind = failure_kind(a.r);
+    let mut msg = str_trim(a.r.error_text);
+    if (msg == "") { msg = str_trim(a.r.stderr); }
+    if (msg == "") { msg = "exit " + str(a.r.exit_code); }
+    let first = first_line_of(msg);
+    if (kind == "setup") {
+        record_run(db, a, a.r, "failed");
+        setup_failed(db, dir, a, "couldn't start command-code: " + msg);
+        return a, false;
+    }
+    record_run(db, a, a.r, kind);
+    if (kind == "quota") {
+        let until = unix_ms() + pause_ms(msg);
+        pause_worker(db, a.worker, until, first);
+        slog(dir, a.worker + " paused until " + utc_iso(until) + " (" + first + ")");
+        a.requeue = "worker " + a.worker + " hit a usage limit";
+    }
+    if (kind == "connection" || kind == "crash") {
+        let attempt = task_tries(db, a.task_id, kind) + 1;
+        let limit = max_attempts(kind);
+        if (attempt >= limit) {
+            fail_task(db, dir, a, "gave up after " + str(limit) + " tries (" + kind + "): " + msg);
+            return a, false;
+        }
+        a.retry = kind;
+        a.retry_ms = retry_delay_ms(kind, attempt);
+        let mut why = "the connection to the model dropped";
+        if (kind == "crash") { why = "the run crashed (exit " + str(a.r.exit_code) + ")"; }
+        a.requeue = why + ", try " + str(attempt) + " of " + str(limit - 1);
+        log_task(dir, a, why + "; trying again in " + str(a.retry_ms / 1000) + " s");
+    }
+    let (b, going) = begin_collect(db, dir, a);
+    return b, going;
+}
+
+// Collect what the worker changed: after a failure too, so partial work
+// isn't lost.
+fn begin_collect(db: Db, dir: str, a_in: Active) -> (Active, bool) {
+    let mut a = a_in;
+    a.phase = "collect";
+    let (j, e) = ws_diff_start(a.w, a.t);
+    if (e != ok) { collected(db, dir, a, "", e); return a, false; }
+    a.job = j;
+    return a, true;
+}
+
+fn collected(db: Db, dir: str, a: Active, diff: str, de: error) {
+    if (a.requeue == "") { finish_task(db, dir, a, diff, de); return; }
+    let mut said = a.r.last_text;
+    if (a.r.cur_text != "") { said = a.r.cur_text; }
+    let me = partial_save(db, dir, a.w, a.t, diff, de, said, a.requeue);
+    if (me != ok) { log_task(dir, a, "couldn't requeue: " + me.msg); return; }
+    if (a.retry != "") {
+        let re = task_retry_later(db, a.task_id, a.retry, unix_ms() + a.retry_ms);
+        if (re != ok) { log_task(dir, a, re.msg); }
+    }
+    slog(dir, "task " + str(a.task_id) + " taken off " + a.worker + " (" + a.requeue + "), back in the queue with its partial work");
+}
+
+// Record a finished run and its changes: the task is done or failed.
+fn finish_task(db: Db, dir: str, a: Active, diff: str, de: error) {
+    let r = a.r;
+    let mut cols = list str;
+    push(cols, "session");
+    push(cols, r.session);
+    push(cols, "answer");
+    push(cols, "");
+    let mut diff_note = "";
+    if (de != ok) {
+        diff_note = "; changes not collected: " + de.msg;
+    } else {
+        let tdir = task_dir(dir, a.task_id);
+        let we = write_file(tdir + "/changes.diff", diff);
+        if (we != ok) {
+            diff_note = "; couldn't save the diff: " + we.msg;
+        } else {
+            push(cols, "diff_path");
+            push(cols, tdir + "/changes.diff");
+            // it holds everything now; an older attempt's partial work must
+            // not come back when the task is sent on
+            let _p = remove_file(tdir + "/partial.diff");
+            let _h = remove_file(tdir + "/handoff.txt");
+            diff_note = "; " + str(diff_files(diff)) + " file(s) changed";
+        }
+    }
+    let mut to = "done";
+    let mut text = r.final_text;
+    if (r.outcome != "done") {
+        to = "failed";
+        text = r.outcome + " (exit " + str(r.exit_code) + ")";
+        if (r.stderr != "") { text = text + ": " + r.stderr; }
+        if (r.final_text != "") { text = text + "\nlast text: " + r.final_text; }
+    } else if (diff_too_big(de)) {
+        to = "failed";
+        text = de.msg + "\nlast text: " + r.final_text;
+    }
+    push(cols, "result");
+    push(cols, text);
+    let mut detail = r.outcome + ", " + str(r.turns) + " turns, " + str(r.tool_calls) + " tool calls, " +
+        str(r.tokens_in) + " tokens in, " + str(r.tokens_out) + " out, command-code " + r.cc_version + diff_note;
+    if (r.blocked > 0) {
+        detail = detail + "; " + str(r.blocked) + " action(s) blocked by the sandbox";
+        let _b = event_add(db, "blocked", a.task_id, a.worker, str(r.blocked) + " action(s) blocked by the sandbox:\n" + r.blocked_what);
+    }
+    let me = task_move_set(db, a.task_id, "running", to, cols, detail);
+    if (me != ok) { log_task(dir, a, "couldn't record the end: " + me.msg); return; }
+    log_task(dir, a, to + " (" + detail + ")");
+}
+
+// The current phase has ended: go on to the next one. Returns the work and
+// whether it goes on; when not, the task has left `running`.
+fn work_advance(db: Db, dir: str, a: Active) -> (Active, bool) {
+    if (a.phase == "setup") { let (b, going) = advance_setup(db, dir, a); return b, going; }
+    if (a.phase == "run") { let (b, going) = advance_run(db, dir, a); return b, going; }
+    let (diff, de) = ws_diff_end(a.job);
+    collected(db, dir, a, diff, de);
+    return a, false;
+}
+
+// Give each idle, logged-in worker its next task.
+fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
+    let mut active = active_in;
+    let (ws, le) = worker_list(db);
+    if (le != ok) { slog(dir, "can't list workers: " + le.msg); return active; }
+    let limit = max_workers(db);
+    for (i in 0..len(ws)) {
+        if (len(active) >= limit) { break; }
+        let w = ws[i];
+        if (w.state != "ready") { continue; }
+        let mut busy = false;
+        for (k in 0..len(active)) { if (active[k].worker == w.name) { busy = true; } }
+        if (busy) { continue; }
+        let (t, got, ce) = task_claim(db, w.name);
+        if (ce != ok) { slog(dir, "claim for " + w.name + ": " + ce.msg); continue; }
+        if (!got) { continue; }
+        let (a, going) = work_start(db, dir, w, t);
+        if (going) { push(active, a); }
+    }
+    return active;
+}
+
+// Kill the setup or collect job.
+fn work_drop_job(a: Active) {
+    let _k = job_stop(a.job, 9);
+    let (_j, _c) = job_finish(a.job);
+}
+
+// Take a task off its worker for `reason`. A run gets SIGTERM, then SIGKILL
+// after 5 s, and its partial work is collected; before the run there's
+// nothing to keep. Returns the work and whether it goes on.
+fn take_off(db: Db, dir: str, a_in: Active, ending: str, reason: str) -> (Active, bool) {
+    let mut a = a_in;
+    if (a.phase == "collect" || a.ending != "") { return a, true; }
+    if (a.phase == "run") {
+        let _s = run_stop(a.h, 15);
+        a.ending = ending;
+        a.requeue = reason;
+        a.kill_at = now_ms() + 5000;
+        return a, true;
+    }
+    work_drop_job(a);
+    let me = task_move(db, a.task_id, "running", "queued", reason);
+    if (me != ok) { log_task(dir, a, "couldn't requeue: " + me.msg); }
+    slog(dir, "task " + str(a.task_id) + " taken off " + a.worker + " (" + reason + ") before it started, back in the queue");
+    return a, false;
+}
+
+// Workers being removed: their task is taken off, and once nothing of
+// theirs is under way the worker row goes.
+fn handle_removals(db: Db, dir: str, active: list Active) -> list Active {
+    let mut still = list Active;
+    for (k in 0..len(active)) {
+        let (w, found, ge) = worker_get(db, active[k].worker);
+        if (ge == ok && (!found || w.state == "removing")) {
+            let (a, going) = take_off(db, dir, active[k], "removed", "worker " + active[k].worker + " was removed");
+            if (going) { push(still, a); }
+        } else {
+            push(still, active[k]);
+        }
+    }
+    let (ws, le) = worker_list(db);
+    if (le != ok) { return still; }
+    for (i in 0..len(ws)) {
+        if (ws[i].state != "removing") { continue; }
+        // a running task whose end couldn't be recorded is requeued first
+        // (recover_running)
+        let (_t, unrecorded) = running_task_on(db, ws[i].name);
+        let mut busy = unrecorded;
+        for (k in 0..len(still)) { if (still[k].worker == ws[i].name) { busy = true; } }
+        if (busy) { continue; }
+        let (st, pe) = db_prepare(db, "DELETE FROM workers WHERE name = ? AND state = 'removing'");
+        if (pe != ok) { continue; }
+        let _b = bind_text(st, 1, ws[i].name);
+        let (_rc, se) = step(st);
+        let _f = finalize(st);
+        if (se == ok) { unpin_tasks(db, ws[i].name); }
+    }
+    return still;
+}
+
+// Tasks cancelled while they run (agentNet cancel, or the boss's
+// task_cancel): whatever is under way is stopped, so it spends nothing more
+// and the worker is free for the next task.
+fn handle_cancels(db: Db, dir: str, active: list Active) -> list Active {
+    let mut still = list Active;
+    for (k in 0..len(active)) {
+        let a = active[k];
+        let (t, found, ge) = task_get(db, a.task_id);
+        if (ge == ok && (!found || t.state == "cancelled")) {
+            if (a.phase == "run") {
+                if (run_open(a.h)) { let _k = run_stop(a.h, 9); }
+                record_run(db, a, run_finish(a.h), "cancelled");
+            } else {
+                work_drop_job(a);
+            }
+            slog(dir, "task " + str(a.task_id) + " was cancelled; stopped its run on " + a.worker);
+        } else {
+            push(still, a);
+        }
+    }
+    return still;
+}
+
+// Tasks marked running that nothing in `active` is working on, from before
+// a restart or because the end of their run couldn't be written: collect
+// their partial work from the workspace in the worker's home, and requeue
+// them.
+fn recover_running(db: Db, dir: str, active_in: list Active, why: str) -> list Active {
+    let mut active = active_in;
+    let (ts, le) = task_list(db, "running");
+    if (le != ok) { return active; }
+    for (i in 0..len(ts)) {
+        let mut live = false;
+        for (k in 0..len(active)) { if (active[k].task_id == ts[i].id) { live = true; } }
+        if (live) { continue; }
+        let (w, found, _ge) = worker_get(db, ts[i].worker);
+        if (found && path_exists(ws_ready_path(dir, ts[i].id))) {
+            let mut a = active_new(w, ts[i]);
+            a.requeue = why;
+            let (b, going) = begin_collect(db, dir, a);
+            if (going) { push(active, b); }
+            continue;
+        }
+        let me = task_move(db, ts[i].id, "running", "queued", why);
+        if (me == ok) { slog(dir, "task " + str(ts[i].id) + ": " + why); }
+    }
+    return active;
+}
+
+// The service is stopping: stop every run and give the tasks back to the
+// queue. Work that isn't collected within 14 s stays in its workspace, and
+// the next start collects it.
+fn stop_all(db: Db, dir: str, active_in: list Active) {
+    let mut active = list Active;
+    for (k in 0..len(active_in)) {
+        let (a, going) = take_off(db, dir, active_in[k], "stopped", "the service stopped");
+        if (going) { push(active, a); }
+    }
+    let deadline = now_ms() + 14000;
+    while (len(active) > 0 && now_ms() < deadline) {
+        let mut fds = list int;
+        for (k in 0..len(active)) {
+            push(fds, work_out_fd(active[k]));
+            push(fds, work_err_fd(active[k]));
+        }
+        let (rev, pe) = poll_fds(fds, 100);
+        if (pe != ok) { break; }
+        let mut still = list Active;
+        for (k in 0..len(active)) {
+            let a = work_step(active[k], rev[2 * k], rev[2 * k + 1]);
+            if (!work_over(a)) { push(still, a); continue; }
+            let (b, going) = work_advance(db, dir, a);
+            if (going) { push(still, b); }
+        }
+        active = still;
+    }
+    for (k in 0..len(active)) {
+        if (active[k].phase == "run") {
+            let _s = run_stop(active[k].h, 9);
+            let _r = run_finish(active[k].h);
+        } else {
+            work_drop_job(active[k]);
+        }
+        log_task(dir, active[k], "its changes weren't collected in time; the next start does it");
+    }
+}

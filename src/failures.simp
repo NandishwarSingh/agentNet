@@ -8,6 +8,9 @@
 //   crash       the run died (killed by a signal, or ended without a
 //               result): run it again, keeping the partial work; give up
 //               after 3
+//   setup       the worker couldn't start on it (its clone or command-code
+//               failed): the worker is paused and the task goes to another;
+//               a task that two workers can't start fails
 //   failed      a real failure (turn cap, timeout, bad model...): the task
 //               fails and the boss hears about it
 //
@@ -27,6 +30,12 @@ fn has_any(text: str, words: list str) -> bool {
 fn failure_kind(r: RunResult) -> str {
     if (r.outcome == "done") { return "ok"; }
     if (r.outcome == "max-turns" || r.outcome == "timed-out") { return "failed"; }
+    // command-code never started: not in the sandbox's PATH, or not runnable
+    if (r.session == "" && r.turns == 0) {
+        if (r.exit_code == 126 || r.exit_code == 127) { return "setup"; }
+        if (r.exit_code == 71 && str_contains(r.stderr, "execvp()")) { return "setup"; }
+        if (str_contains(r.stderr, "bad interpreter")) { return "setup"; }
+    }
     let text = str_to_lower(r.error_text + "\n" + r.stderr);
     let mut quota = list str;
     push(quota, "usage limit"); push(quota, "quota"); push(quota, "rate limit"); push(quota, "rate-limit");
@@ -46,6 +55,7 @@ fn failure_kind(r: RunResult) -> str {
 fn max_attempts(kind: str) -> int {
     if (kind == "connection") { return 5; }
     if (kind == "crash") { return 3; }
+    if (kind == "setup") { return 2; }
     return 1;
 }
 

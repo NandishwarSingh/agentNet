@@ -25,7 +25,9 @@ fn main() -> int {
     print("killed by a signal: " + failure_kind(r("failed", 137, "", "", "", "")));
     print("exit 0 without a result: " + failure_kind(r("failed", 0, "", "", "", "")));
     print("bad model: " + failure_kind(r("failed", 1, "", "Error: unknown model \"x\".", "", "")));
-    print("max tries: connection " + str(max_attempts("connection")) + ", crash " + str(max_attempts("crash")));
+    print("command-code not found: " + failure_kind(r("failed", 127, "", "sh: command-code: not found", "", "")));
+    print("a tool's exit 127 after a session started: " + failure_kind(r("failed", 127, "", "", "", "s1")));
+    print("max tries: connection " + str(max_attempts("connection")) + ", crash " + str(max_attempts("crash")) + ", setup " + str(max_attempts("setup")));
     print("pause for 'Try again in 2 minutes.': " + str(pause_ms("Error: Usage limit reached. Try again in 2 minutes.")));
     print("pause for 'resets in 3 hours': " + str(pause_ms("limit resets in 3 hours")));
     print("pause for 'retry after 45': " + str(pause_ms("429: retry after 45")));

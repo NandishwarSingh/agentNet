@@ -1,0 +1,49 @@
+// Telling processes apart. A pid alone isn't enough: once a process is
+// gone, another can get its pid. So a pid is recorded with its process's
+// start time, and only counts while both match.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "db.simp";
+
+fn ps_field(pid: int, field: str) -> str {
+    if (pid <= 0 || proc_kill(pid, 0) != ok) { return ""; }
+    let mut a = list str;
+    push(a, "-o");
+    push(a, field + "=");
+    push(a, "-p");
+    push(a, str(pid));
+    // a fixed time zone and language: a start time has to read the same
+    // after the Mac has moved to another zone
+    let mut e = list str;
+    push(e, "TZ=UTC");
+    push(e, "LC_ALL=C");
+    let (out, code, re) = proc_run("ps", a, e);
+    if (re != ok || code != 0) { return ""; }
+    return str_trim(out);
+}
+
+// When the process started, in ps's words, "" if there's no such process.
+fn proc_start(pid: int) -> str { return ps_field(pid, "lstart"); }
+
+// Is `pid` a live agentNet process?
+fn is_agentnet(pid: int) -> bool {
+    let comm = ps_field(pid, "comm");
+    return str_ends_with(comm, "agentNet") || str_ends_with(comm, "agentnet");
+}
+
+// The pid of the running service, or 0.
+fn service_pid(db: Db) -> int {
+    let (st, pe) = db_prepare(db, "SELECT pid, proc_start FROM service WHERE id = 1");
+    if (pe != ok) { return 0; }
+    let (rc, se) = step(st);
+    let mut pid = 0;
+    let mut started = "";
+    if (se == ok && rc == sqlite_step_row()) { pid = column_int(st, 0); started = column_text(st, 1); }
+    let _f = finalize(st);
+    if (pid <= 0 || !is_agentnet(pid)) { return 0; }
+    // "" is a service from before start times were kept
+    if (started != "" && proc_start(pid) != started) { return 0; }
+    return pid;
+}

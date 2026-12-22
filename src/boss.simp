@@ -15,21 +15,7 @@ import "../build/gen/profiles.simp";
 import "cli.simp";
 import "workers.simp";
 import "service.simp";
-
-// When process `pid` started, as ps prints it ("" if there's no such
-// process). It survives exec, so it tells the boss apart from a new
-// process that got the same pid.
-fn proc_start(pid: int) -> str {
-    if (pid <= 0 || proc_kill(pid, 0) != ok) { return ""; }
-    let mut a = list str;
-    push(a, "-o");
-    push(a, "lstart=");
-    push(a, "-p");
-    push(a, str(pid));
-    let (out, code, e) = proc_run("ps", a, list str);
-    if (e != ok || code != 0) { return ""; }
-    return str_trim(out);
-}
+import "procs.simp";
 
 // The pid of the running boss, or 0: the recorded process, if it's still
 // the same process (same start time).

@@ -218,6 +218,9 @@ worker's own words, so a task about rate limits can't pause its worker.
   itself.
 - A crash (the run was killed or ended without a result) runs again after 5
   and then 10 seconds. The third one fails the task.
+- A worker that can't start a task (its clone fails, or Command Code won't
+  start) is paused for 30 minutes and the task goes to another worker, so one
+  broken worker doesn't fail the whole queue.
 - Anything else fails the task with its reason, like the 100-turn cap or the
   30-minute limit on a run.
 - `agentNet rm w1` on a busy worker stops its run and requeues the task with

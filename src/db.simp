@@ -113,6 +113,16 @@ fn migrations() -> list Migration {
             "CREATE INDEX runs_by_task ON runs(task_id);" +
             "CREATE INDEX runs_by_finish ON runs(finished_at);",
     });
+    push(out, Migration {
+        name: "20261222110000_service_proc_start",
+        sql: "ALTER TABLE service ADD COLUMN proc_start TEXT NOT NULL DEFAULT '';",
+    });
+    push(out, Migration {
+        name: "20261222120000_tries_per_kind",
+        sql: "ALTER TABLE tasks ADD COLUMN connection_tries INTEGER NOT NULL DEFAULT 0;" +
+            "ALTER TABLE tasks ADD COLUMN crash_tries INTEGER NOT NULL DEFAULT 0;" +
+            "ALTER TABLE tasks ADD COLUMN setup_tries INTEGER NOT NULL DEFAULT 0;",
+    });
     return out;
 }
 

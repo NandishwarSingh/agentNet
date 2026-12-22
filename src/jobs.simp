@@ -5,6 +5,7 @@
 import "../.toolchain/simple/lib/process.simp";
 import "../.toolchain/simple/lib/poll.simp";
 import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/strings.simp";
 import "sandbox.simp";
 import "children.simp";
 
@@ -13,6 +14,7 @@ struct Job {
     out_fd: int,
     err_fd: int,
     out: str,
+    parts: list str, // the output so far when all of it is kept, joined at the end
     err: str,
     deadline: int,
     started: bool,
@@ -23,7 +25,7 @@ struct Job {
 }
 
 fn job_none() -> Job {
-    return Job { pid: -1, out_fd: -1, err_fd: -1, out: "", err: "", deadline: 0, started: false, keep: 1048576, exited: false, code: -1, grace_end: 0 };
+    return Job { pid: -1, out_fd: -1, err_fd: -1, out: "", parts: list str, err: "", deadline: 0, started: false, keep: 1048576, exited: false, code: -1, grace_end: 0 };
 }
 
 fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (Job, error) {
@@ -71,6 +73,7 @@ fn job_step(j_in: Job, rev_out: int, rev_err: int) -> Job {
     if (j.out_fd >= 0 && poll_ready(rev_out)) {
         let (chunk, re) = fd_read(j.out_fd, 65536);
         if (re != ok || len(chunk) == 0) { let _x = fd_close(j.out_fd); j.out_fd = -1; }
+        else if (j.keep == 0) { push(j.parts, chunk); }
         else { j.out = keep_tail(j.out + chunk, j.keep); }
     }
     if (j.err_fd >= 0 && poll_ready(rev_err)) {
@@ -94,10 +97,25 @@ fn job_finish(j_in: Job) -> (Job, int) {
     if (late) { let _k = job_stop(j, 9); }
     if (j.out_fd >= 0) { let _a = fd_close(j.out_fd); j.out_fd = -1; }
     if (j.err_fd >= 0) { let _b = fd_close(j.err_fd); j.err_fd = -1; }
+    if (j.keep == 0) { j.out = str_join(j.parts, ""); j.parts = list str; }
     if (!j.started) { return j, -1; }
     let code = child_end(j.pid, j.exited, j.code);
     j.exited = true;
     j.code = code;
     if (late) { return j, -1; }
     return j, code;
+}
+
+// Wait for a job to end, for callers with nothing else to do.
+fn job_wait(j_in: Job) -> Job {
+    let mut j = j_in;
+    while (job_open(j) && !job_late(j)) {
+        let mut fds = list int;
+        push(fds, j.out_fd);
+        push(fds, j.err_fd);
+        let (rev, pe) = poll_fds(fds, 500);
+        if (pe != ok) { break; }
+        j = job_step(j, rev[0], rev[1]);
+    }
+    return j;
 }

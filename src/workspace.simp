@@ -16,56 +16,101 @@ import "../.toolchain/simple/lib/fs.simp";
 import "tasks.simp";
 import "workers.simp";
 import "sandbox.simp";
+import "jobs.simp";
 
 fn ws_repo(home: str, id: int) -> str {
     return home + "/agentnet/tasks/" + str(id) + "/repo";
 }
 
-// Clone t.repo at t.base into the worker's workspace for task t.
-fn ws_prepare(w: Worker, t: Task) -> (str, error) {
-    let ws = ws_repo(w.sandbox, t.id);
+// The commands that make a workspace and collect its changes are jobs, so
+// the service can watch them next to the runs: clone, then checkout, then
+// apply when there are saved changes to start from.
+
+fn ws_job(w: Worker, reads: list str, script: str, args: list str, limit_ms: int) -> (Job, error) {
     let mut cmd = list str;
     push(cmd, "/bin/sh");
     push(cmd, "-c");
-    push(cmd, git_script_start() + "rm -rf \"$1\"; mkdir -p \"$(dirname \"$1\")\"; " +
-        "g clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"");
+    push(cmd, git_script_start() + script);
     push(cmd, "sh");
-    push(cmd, ws);
-    push(cmd, t.repo);
-    let mut reads = list str;
-    push(reads, t.repo);
-    let (_out, err, code, e) = box_run_reading(w.sandbox, w.port_lo, w.name, reads, cmd, 600000);
-    if (e != ok) { return "", e; }
-    if (code != 0) { return "", fail("couldn't make the workspace (git exited " + str(code) + "): " + str_trim(err)); }
-    let mut co = list str;
-    push(co, "/bin/sh");
-    push(co, "-c");
-    push(co, git_script_start() + "cd \"$1\"; " +
-        "g -c advice.detachedHead=false checkout --quiet --detach \"$2\"; g remote remove origin; " +
-        "printf '.commandcode/\\n' >> .git/info/exclude");
-    push(co, "sh");
-    push(co, ws);
-    push(co, t.base);
-    let (_out2, err2, code2, e2) = box_run_reading(w.sandbox, w.port_lo, w.name, list str, co, 600000);
-    if (e2 != ok) { return "", e2; }
-    if (code2 != 0) { return "", fail("couldn't make the workspace (git exited " + str(code2) + "): " + str_trim(err2)); }
-    return ws, ok;
+    push(cmd, args[0]);
+    for (i in 1..len(args)) { push(cmd, args[i]); }
+    let (j, e) = job_start(w.sandbox, w.port_lo, w.name, reads, cmd, limit_ms);
+    return j, e;
 }
 
-// Everything the worker changed in task t's workspace, new files included,
-// as a binary-safe diff against the base.
+fn ws_clone_start(w: Worker, t: Task) -> (Job, error) {
+    let mut reads = list str;
+    push(reads, t.repo);
+    let mut args = list str;
+    push(args, ws_repo(w.sandbox, t.id));
+    push(args, t.repo);
+    let (j, e) = ws_job(w, reads, "rm -rf \"$1\"; mkdir -p \"$(dirname \"$1\")\"; " +
+        "g clone --no-hardlinks --quiet --no-checkout \"$2\" \"$1\"", args, 600000);
+    return j, e;
+}
+
+fn ws_checkout_start(w: Worker, t: Task) -> (Job, error) {
+    let mut args = list str;
+    push(args, ws_repo(w.sandbox, t.id));
+    push(args, t.base);
+    let (j, e) = ws_job(w, list str, "cd \"$1\"; " +
+        "g -c advice.detachedHead=false checkout --quiet --detach \"$2\"; g remote remove origin; " +
+        "printf '.commandcode/\\n' >> .git/info/exclude", args, 600000);
+    return j, e;
+}
+
+// Apply one of the task's saved diffs (a file in its task folder, which
+// this command may read).
+fn ws_apply_start(dir: str, w: Worker, t: Task, file: str) -> (Job, error) {
+    let (real, re) = real_path(task_dir(dir, t.id));
+    if (re != ok) { return job_none(), re; }
+    let mut reads = list str;
+    push(reads, real);
+    let mut args = list str;
+    push(args, ws_repo(w.sandbox, t.id));
+    push(args, real + "/" + file);
+    let (j, e) = ws_job(w, reads, "cd \"$1\"; g apply --whitespace=nowarn \"$2\"", args, 120000);
+    return j, e;
+}
+
+// The most a task may change, as a diff. More is nearly always packages or
+// build output that .gitignore doesn't cover.
+fn diff_limit() -> int { return 10000000; }
+
+// Collect everything the worker changed in task t's workspace, new files
+// included, as a binary-safe diff against the base.
+fn ws_diff_start(w: Worker, t: Task) -> (Job, error) {
+    let mut args = list str;
+    push(args, ws_repo(w.sandbox, t.id));
+    push(args, t.base);
+    push(args, str(diff_limit() + 1));
+    let (j0, e) = ws_job(w, list str, "set -o pipefail; cd \"$1\"; g add -A; " +
+        "g -c core.quotepath=off diff --cached --binary \"$2\" | head -c \"$3\"", args, 120000);
+    let mut j = j0;
+    j.keep = 0;
+    return j, e;
+}
+
+fn diff_too_big(e: error) -> bool {
+    return e != ok && str_starts_with(e.msg, "the changes are over ");
+}
+
+// The diff from a job of ws_diff_start that has ended.
+fn ws_diff_end(j_in: Job) -> (str, error) {
+    let (j, code) = job_finish(j_in);
+    if (len(j.out) > diff_limit()) {
+        return "", fail("the changes are over " + str(diff_limit() / 1000000) + " MB; are packages or build output missing from .gitignore?");
+    }
+    if (code == -1) { return "", fail("collecting the changes timed out"); }
+    if (code != 0) { return "", fail("couldn't collect the changes (exit " + str(code) + "): " + str_trim(j.err)); }
+    return j.out, ok;
+}
+
 fn ws_diff(w: Worker, t: Task) -> (str, error) {
-    let mut cmd = list str;
-    push(cmd, "/bin/sh");
-    push(cmd, "-c");
-    push(cmd, git_script_start() + "cd \"$1\"; g add -A; g -c core.quotepath=off diff --cached --binary \"$2\"");
-    push(cmd, "sh");
-    push(cmd, ws_repo(w.sandbox, t.id));
-    push(cmd, t.base);
-    let (out, err, code, e) = box_run_reading(w.sandbox, w.port_lo, w.name, list str, cmd, 120000);
+    let (j, e) = ws_diff_start(w, t);
     if (e != ok) { return "", e; }
-    if (code != 0) { return "", fail("couldn't collect the changes (exit " + str(code) + "): " + str_trim(err)); }
-    return out, ok;
+    let (diff, de) = ws_diff_end(job_wait(j));
+    return diff, de;
 }
 
 // How many files a diff touches.
@@ -117,14 +162,18 @@ fn fence_safe(text: str) -> str {
     return str_join(out, "\n");
 }
 
-// A running task is being taken off its worker: keep what it changed so far
-// (partial.diff) and what it last said (handoff.txt), then put the task
-// back in the queue. `said` is the worker's last message, "" if unknown.
-fn save_partial(db: Db, dir: str, w: Worker, t: Task, said: str, reason: str) -> error {
+// Written when a run starts, removed when its workspace is made again: a
+// workspace without it is half made, and says nothing about the task.
+fn ws_ready_path(dir: str, id: int) -> str { return task_dir(dir, id) + "/workspace-ready"; }
+
+// A running task is off its worker and `diff` is what it changed so far
+// (or `de` why that's unknown): keep it (partial.diff) with what the worker
+// last said (handoff.txt), then put the task back in the queue.
+fn partial_save(db: Db, dir: str, w: Worker, t: Task, diff: str, de: error, said: str, reason: str) -> error {
     let tdir = task_dir(dir, t.id);
     let _m = mkdir_p(tdir);
-    let (diff, de) = ws_diff(w, t);
     let mut kept = "no changes kept";
+    if (de != ok) { kept = kept + " (" + de.msg + ")"; }
     // the workspace started from any earlier partial work, so what's in it
     // now replaces that, even when it's nothing
     if (de == ok && len(diff) == 0) { let _r = remove_file(tdir + "/partial.diff"); }
@@ -145,29 +194,9 @@ fn save_partial(db: Db, dir: str, w: Worker, t: Task, said: str, reason: str) ->
     return task_move(db, t.id, "running", "queued", reason + "; " + kept);
 }
 
-// Apply a task's saved partial changes to a fresh workspace, inside the
-// worker's sandbox, which may read the task's folder for this command.
-fn ws_apply_partial(dir: str, w: Worker, t: Task) -> error {
-    return ws_apply_saved(dir, w, t, "partial.diff");
-}
-
-// Apply one of the task's saved diffs (a file in its task folder).
-fn ws_apply_saved(dir: str, w: Worker, t: Task, file: str) -> error {
-    let tdir = task_dir(dir, t.id);
-    if (!path_exists(tdir + "/" + file)) { return ok; }
-    let (real, re) = real_path(tdir);
-    if (re != ok) { return re; }
-    let mut cmd = list str;
-    push(cmd, "/bin/sh");
-    push(cmd, "-c");
-    push(cmd, git_script_start() + "cd \"$1\"; g apply --whitespace=nowarn \"$2\"");
-    push(cmd, "sh");
-    push(cmd, ws_repo(w.sandbox, t.id));
-    push(cmd, real + "/" + file);
-    let mut reads = list str;
-    push(reads, real);
-    let (_out, err, code, e) = box_run_reading(w.sandbox, w.port_lo, w.name, reads, cmd, 120000);
-    if (e != ok) { return e; }
-    if (code != 0) { return fail("the partial changes didn't apply: " + str_trim(err)); }
-    return ok;
+// Take a running task off its worker when no service is running.
+fn save_partial(db: Db, dir: str, w: Worker, t: Task, said: str, reason: str) -> error {
+    if (!path_exists(ws_ready_path(dir, t.id))) { return task_move(db, t.id, "running", "queued", reason); }
+    let (diff, de) = ws_diff(w, t);
+    return partial_save(db, dir, w, t, diff, de, said, reason);
 }
