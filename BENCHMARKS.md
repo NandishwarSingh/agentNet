@@ -5,8 +5,10 @@ replaces: run a 10-task batch through it and measure what the boss costs and
 how fast it answers. `tools/bench/run.sh` runs that batch and
 `tools/bench/report.py` turns the run into the numbers below.
 
-There is no real result yet. The only run so far is a dry run with fake
-workers, which checks the benchmark's own scripts, not agentNet.
+The real run on 2026-12-22 met all three numbers: 68,162 boss input tokens
+per merged task, no empty check-ins, and 11 seconds from check to verdict.
+Its tasks are much smaller than most of what the old setup did, so read the
+comparison as "the boss's overhead is gone", not as a like-for-like speedup.
 
 ## What is measured
 
@@ -60,8 +62,54 @@ write figures in the report's details instead.
 
 ## Results
 
-The 10-task batch with real workers is still to run (PLAN.md D5). Its
-report.md goes here.
+### 2026-12-22: 10 tasks
+
+Boss: Claude Code on claude-opus-5-6.
+
+agentNet 0.1.0, Claude Code 2.1.354, boss config isolated, base db82e3c85b40. Run stopped: settled: no task queued, running or waiting for its check, and no event line left.
+
+| | This run | Old setup, 2026-12-21 | Gate |
+|---|---|---|---|
+| Boss input tokens per merged task | 68,162 (681,615 over 10 of 10 merged) | about 20 million (1.64 billion over 81 delivered) | 10 million or less |
+| Check-ins that found nothing | 0 | 316 timed check-ins, most found nothing | 0 |
+| Median time from check to verdict | 11 s (10 checks, 0 without a verdict) | 6, 17, 36 min, per worker | under 5 min |
+
+Against the gate: tokens per merged task met, check-ins met, time to verdict met.
+
+Details:
+
+- Boss input 681,615: 56 uncached, 651,693 cache reads, 29,866 cache writes; 6,626 output tokens; 21 API calls in 7 boss turns; $0.5020 at list price.
+- Turns: 1 to plan the batch, 6 woken by 10 event lines, 0 by anything else. 0 event turns ended without reading, applying or answering anything; 0 status or list calls in all.
+- From the worker's done to the verdict, which includes agentNet's own check: median 11 s. The check itself took a median 0.1 s.
+- Workers: 10 runs, 682,615 input tokens. Whole batch: 84 s.
+
+Each check and its verdict:
+
+- t01 (task 7): passed its check, applied after 16 s
+- t02 (task 8): passed its check, applied after 13 s
+- t03 (task 9): passed its check, applied after 11 s
+- t04 (task 10): passed its check, applied after 11 s
+- t05 (task 11): passed its check, applied after 9 s
+- t06 (task 12): passed its check, applied after 5 s
+- t07 (task 13): passed its check, applied after 10 s
+- t08 (task 14): passed its check, applied after 7 s
+- t09 (task 15): passed its check, applied after 12 s
+- t10 (task 16): passed its check, applied after 6 s
+
+The three workers ran Command Code with deepseek/deepseek-v4.1-flash. This is
+the report from `tools/bench/run.sh --model opus --budget 20`, unedited.
+
+What it doesn't show:
+
+- The tasks are ten small functions with their tests already written. The old
+  setup's 81 tasks were real project work, many of them far bigger, and its
+  boss also wrote the tasks, reviewed code and talked to the owner. Part of
+  the difference in tokens is that, not agentNet.
+- Every task passed on the first try, so nothing was sent back. The dry run
+  below has one round trip.
+- The boss ran isolated, without the owner's own config, which costs more on
+  every call (see below).
+- It's one run.
 
 ### Dry run, 2026-12-21: 3 tasks, fake workers (not a result)
 
