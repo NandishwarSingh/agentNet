@@ -25,16 +25,34 @@ fn first_line(s: str) -> str {
     return substr(s, 0, nl);
 }
 
+// How many bytes long the control character at s[i] is, 0 if there's none:
+// 1 below 32 and for 127, 2 for U+0080 to U+009F, which some terminals obey
+// like an escape sequence.
+fn control_len(s: str, i: int) -> int {
+    let c = int(s[i]);
+    if (c < 0) { return control_len_high(c + 256, s, i); }
+    if (c < 32 || c == 127) { return 1; }
+    return control_len_high(c, s, i);
+}
+
+fn control_len_high(c: int, s: str, i: int) -> int {
+    if (c != 194 || i + 1 >= len(s)) { return 0; }
+    let mut d = int(s[i + 1]);
+    if (d < 0) { d = d + 256; }
+    if (d >= 128 && d < 160) { return 2; }
+    return 0;
+}
+
 // Worker-made text can reach a detail (a test's output, say): drop control
 // characters so it can't move the cursor or recolour the boss's terminal.
 fn printable(s: str) -> str {
     let mut out = "";
     let mut start = 0;
     for (i in 0..len(s)) {
-        let c = s[i];
-        if (c < 32 || c == 127) {
+        let n = control_len(s, i);
+        if (n > 0) {
             out = out + substr(s, start, i) + " ";
-            start = i + 1;
+            start = i + n;
         }
     }
     return out + substr(s, start, len(s));

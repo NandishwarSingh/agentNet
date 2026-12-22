@@ -1,7 +1,6 @@
 // The command line: usage text, output to stderr, and exit codes.
 //
-// Exit codes: 0 done, 1 the command failed, 2 bad usage, 3 the command
-// isn't built yet.
+// Exit codes: 0 done, 1 the command failed, 2 bad usage.
 
 import "../.toolchain/simple/lib/process.simp";
 
@@ -51,12 +50,6 @@ fn usage_error(msg: str) -> int {
     eprint("agentNet: " + msg);
     eprint(usage());
     return 2;
-}
-
-// A command whose PLAN.md step isn't done yet.
-fn not_built(cmd: str, step: str) -> int {
-    eprint("agentNet " + cmd + ": not built yet (PLAN.md step " + step + ")");
-    return 3;
 }
 
 // Arguments after the command, as a list.

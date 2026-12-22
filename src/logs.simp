@@ -1,0 +1,194 @@
+// A task's output in readable form: its messages, tool calls and how each
+// run ended, from the raw Command Code event stream in the task's folder.
+// Everything a worker wrote passes through log_safe before it is printed, so
+// it can't move the cursor or recolour the terminal.
+
+import "../.toolchain/simple/lib/json.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "cli.simp";
+import "tasks.simp";
+import "workers.simp";
+import "workspace.simp";
+import "runner.simp";
+import "events.simp";
+
+// One line of plain text: line breaks and tabs become spaces.
+fn log_flat(s: str) -> str {
+    return str_replace(str_replace(str_replace(s, "\r", " "), "\n", " "), "\t", " ");
+}
+
+// What a queued tool is doing: the command if it has one, otherwise the most
+// useful string field of its input, or the input as compact JSON.
+fn log_input_detail(nodes: list JsonNode, inp: int) -> str {
+    if (inp < 0) { return ""; }
+    if (json_kind(nodes, inp) == json_kind_str()) { return json_str_decoded(nodes, inp); }
+    let cmd = json_get_key(nodes, inp, "command");
+    if (cmd >= 0 && json_kind(nodes, cmd) == json_kind_str()) {
+        // the arguments may come as a list of their own
+        let mut words = json_str_decoded(nodes, cmd);
+        let args = json_get_key(nodes, inp, "args");
+        if (args >= 0 && json_kind(nodes, args) == json_kind_array()) {
+            for (i in 0..json_child_count(nodes, args)) {
+                let a = json_get_index(nodes, args, i);
+                if (json_kind(nodes, a) == json_kind_str()) { words = words + " " + json_str_decoded(nodes, a); }
+            }
+        }
+        return words;
+    }
+    let mut fields = list str;
+    push(fields, "file_path");
+    push(fields, "path");
+    push(fields, "query");
+    push(fields, "url");
+    push(fields, "pattern");
+    push(fields, "description");
+    push(fields, "prompt");
+    push(fields, "text");
+    push(fields, "content");
+    push(fields, "name");
+    for (i in 0..len(fields)) {
+        let v = json_get_key(nodes, inp, fields[i]);
+        if (v >= 0 && json_kind(nodes, v) == json_kind_str()) {
+            let s = json_str_decoded(nodes, v);
+            if (len(s) > 0) { return s; }
+        }
+    }
+    return json_stringify(nodes, inp);
+}
+
+// The text parts of a message_end, trimmed and joined with newlines.
+fn log_message_text(nodes: list JsonNode, ev: int) -> str {
+    let content = json_get_key(nodes, ev, "content");
+    if (content < 0 || json_kind(nodes, content) != json_kind_array()) { return ""; }
+    let mut parts = list str;
+    for (i in 0..json_child_count(nodes, content)) {
+        let item = json_get_index(nodes, content, i);
+        if (json_text(nodes, item, "type") == "text") {
+            let text = str_trim(json_text(nodes, item, "text"));
+            if (len(text) > 0) { push(parts, text); }
+        }
+    }
+    if (len(parts) == 0) { return ""; }
+    return str_join(parts, "\n");
+}
+
+// The text of a tool_completed result: its first five lines, cut at 200
+// characters and indented, with a count of any lines left over.
+fn log_tool_completed(nodes: list JsonNode, ev: int) -> str {
+    let res = json_get_key(nodes, ev, "result");
+    if (res < 0 || json_kind(nodes, res) != json_kind_array()) { return ""; }
+    let mut text = "";
+    for (i in 0..json_child_count(nodes, res)) {
+        let item = json_get_index(nodes, res, i);
+        text = text + json_text(nodes, item, "text");
+    }
+    let mut end = len(text);
+    while (end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r')) { end = end - 1; }
+    if (end == 0) { return ""; }
+    let body = substr(text, 0, end);
+    if (len(str_trim(body)) == 0) { return ""; }
+    let (lines, _se) = str_split(body, "\n");
+    let total = len(lines);
+    let mut show = total;
+    if (show > 5) { show = 5; }
+    let mut out = list str;
+    for (i in 0..show) {
+        let mut ln = lines[i];
+        if (len(ln) > 200) { ln = substr(ln, 0, 200); }
+        push(out, "  " + ln);
+    }
+    let mut s = str_join(out, "\n");
+    if (total > 5) { s = s + "\n  (" + str(total - 5) + " more lines)"; }
+    return s;
+}
+
+fn log_result_line(nodes: list JsonNode, root: int) -> str {
+    let sub = json_text(nodes, root, "subtype");
+    let mut tin = 0;
+    let mut tout = 0;
+    let u = json_get_key(nodes, root, "usage");
+    if (u >= 0 && json_kind(nodes, u) == json_kind_object()) {
+        tin = json_int(nodes, u, "inputTokens");
+        tout = json_int(nodes, u, "outputTokens");
+    }
+    let mut s = "== ended: " + sub + ", " + str(tin) + " tokens in, " + str(tout) + " out";
+    let err = json_text(nodes, root, "error");
+    if (len(err) > 0) { s = s + ", " + err; }
+    return s;
+}
+
+// The readable form of one line of the event stream, or "" when there is
+// nothing to show. Bad input never fails: it just gives "".
+fn log_entry(line: str) -> str {
+    if (len(str_trim(line)) == 0) { return ""; }
+    let (nodes, root, pe) = json_parse(line);
+    if (pe != ok || root < 0 || root >= len(nodes)) { return ""; }
+    if (json_kind(nodes, root) != json_kind_object()) { return ""; }
+    let kind = json_text(nodes, root, "type");
+    if (kind == "result") { return log_result_line(nodes, root); }
+    if (kind != "event") { return ""; }
+    let ev = json_get_key(nodes, root, "event");
+    if (ev < 0 || json_kind(nodes, ev) != json_kind_object()) { return ""; }
+    let et = json_text(nodes, ev, "type");
+    if (et == "run_start") {
+        return "== run, session " + json_text(nodes, ev, "sessionId");
+    }
+    if (et == "message_end") { return log_message_text(nodes, ev); }
+    if (et == "tool_queued") {
+        let name = log_flat(str_trim(json_text(nodes, ev, "toolName")));
+        let input = json_get_key(nodes, ev, "input");
+        let detail = log_flat(str_trim(log_input_detail(nodes, input)));
+        let mut out = "> " + name + ": " + detail;
+        if (len(out) > 200) { out = substr(out, 0, 197) + "..."; }
+        return out;
+    }
+    if (et == "tool_completed") { return log_tool_completed(nodes, ev); }
+    return "";
+}
+
+// Worker-made text can't carry control characters to the terminal: they're
+// dropped, except newlines, and a tab becomes a space.
+fn log_safe(s: str) -> str {
+    let mut out = list str;
+    let mut from = 0;
+    for (i in 0..len(s)) {
+        let n = control_len(s, i);
+        if (n == 0 || s[i] == 10) { continue; }
+        push(out, substr(s, from, i));
+        if (s[i] == 9) { push(out, " "); }
+        from = i + n;
+    }
+    push(out, substr(s, from, len(s)));
+    return str_join(out, "");
+}
+
+// agentNet logs <task>
+fn cmd_logs(args: list str) -> int {
+    if (len(args) != 1) { return usage_error("logs <task>"); }
+    let id = int(args[0]);
+    if (id <= 0) { return usage_error("logs: not a task number: " + args[0]); }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet logs: " + oe.msg); return 1; }
+    let (_t, found, ge) = task_get(db, id);
+    let _c = db_close(db);
+    if (ge != ok) { eprint("agentNet logs: " + ge.msg); return 1; }
+    if (!found) { eprint("agentNet logs: no task " + str(id)); return 1; }
+    let path = task_dir(dir, id) + "/events.ndjson";
+    if (!path_exists(path)) { print("task " + str(id) + " has no output yet"); return 0; }
+    let (text, fe) = read_file(path);
+    if (fe != ok) { eprint("agentNet logs: " + fe.msg); return 1; }
+    let (lines, _se) = str_split(text, "\n");
+    let mut count = len(lines);
+    // a half-written last line, from a task that is still running, is skipped
+    if (count > 0 && len(text) > 0 && text[len(text) - 1] != '\n') { count = count - 1; }
+    let mut out = list str;
+    for (i in 0..count) {
+        let entry = log_entry(lines[i]);
+        if (len(entry) > 0) { push(out, log_safe(entry)); }
+    }
+    if (len(out) == 0) { print("task " + str(id) + " has no output yet"); return 0; }
+    for (i in 0..len(out)) { print(out[i]); }
+    return 0;
+}

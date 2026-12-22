@@ -1,0 +1,25 @@
+run_start: [== run, session abc-123]
+message_end: [first line\nsecond]
+message_end no text: []
+tool_queued command: [> shell_command: cat hello.txt]
+tool_queued args: [> shell_command: grep -qx teal]
+tool_queued field: [> write_file: /sandbox/w1/hello.txt]
+tool_queued json: [> mcp__x: {"z":1,"a":true}]
+tool_queued long: len 200, prefix [> shell_command: echo ], one line true, ends dots true
+tool_completed 8 lines: [  line 1\n  line 2\n  line 3\n  line 4\n  line 5\n  (3 more lines)]
+tool_completed 8 lines bare: [  one\n  two\n  three\n  four\n  five\n  (3 more lines)]
+tool_completed cut: len 202, begins [  xxx]
+tool_completed empty: []
+result success: [== ended: success, 31289 tokens in, 195 out]
+result error: [== ended: error, 10 tokens in, 0 out, Unable to connect]
+broken json: []
+not json: []
+turn_start: []
+text_delta: []
+escape entry has control: true
+escape entry safe: [clean[2Jred end]
+escape entry safe has no control: true
+log_safe: [a[2Jb c\nd]
+log_safe plain unchanged: true
+log_safe drops U+009B: true
+events drop it too: true

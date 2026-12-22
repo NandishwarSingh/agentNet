@@ -179,7 +179,9 @@ The same steps work from any terminal while the service runs.
 
 4. Review it. Task 1's files are in `~/.agentnet/tasks/1/`: `changes.diff`,
    `verify.log` with the test's output, and `events.ndjson` with the worker's
-   whole Command Code session. Its summary and verdict are in the database:
+   whole Command Code session. `agentNet logs 1` prints that session as
+   messages and tool calls, while the task runs and after it finishes. Its
+   summary and verdict are in the database:
 
    ```sh
    less ~/.agentnet/tasks/1/changes.diff
@@ -289,10 +291,9 @@ help                  this text
 version               print the version
 ```
 
-That's `agentNet help` without its first line. `logs` isn't built yet
-(PLAN.md B1) and exits 3. Other exit codes: 0 when it worked,
-1 when the command failed, 2 for bad usage. Where agentNet keeps each file is
-in [docs/tasks.md](docs/tasks.md#files).
+That's `agentNet help` without its first line. Other exit codes: 0 when it
+worked, 1 when the command failed, 2 for bad usage. Where agentNet keeps each
+file is in [docs/tasks.md](docs/tasks.md#files).
 
 ## Status
 

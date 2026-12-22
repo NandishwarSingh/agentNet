@@ -11,6 +11,7 @@ import "boss.simp";
 import "fleet.simp";
 import "stats.simp";
 import "status.simp";
+import "logs.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -41,7 +42,7 @@ fn main() -> int {
     if (cmd == "rm") { return cmd_rm(args); }
     if (cmd == "ls") { return cmd_ls(args); }
     if (cmd == "status") { return cmd_status(args); }
-    if (cmd == "logs") { return not_built(cmd, "B1"); }
+    if (cmd == "logs") { return cmd_logs(args); }
     if (cmd == "events") { return cmd_events(args); }
     if (cmd == "stats") { return cmd_stats(args); }
     if (cmd == "set") { return cmd_set(args); }

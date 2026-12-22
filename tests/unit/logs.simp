@@ -1,0 +1,70 @@
+// log_entry over each kind of event line, and log_safe over worker text.
+import "../../src/logs.simp";
+import "../../src/events.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn has_control(s: str) -> bool {
+    for (i in 0..len(s)) {
+        let c = s[i];
+        if ((c < 32 && c != 10) || c == 127) { return true; }
+    }
+    return false;
+}
+
+fn shown(s: str) -> str {
+    return str_replace(s, "\n", "\\n");
+}
+
+fn show(name: str, line: str) {
+    print(name + ": [" + shown(log_entry(line)) + "]");
+}
+
+fn main() -> int {
+    show("run_start", "{\"type\":\"event\",\"event\":{\"type\":\"run_start\",\"sessionId\":\"abc-123\"}}");
+
+    show("message_end", "{\"type\":\"event\",\"event\":{\"type\":\"message_end\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"not shown\"},{\"type\":\"text\",\"text\":\"  first line  \"},{\"type\":\"tool_use\",\"name\":\"write_file\",\"input\":{\"file_path\":\"/x\"}},{\"type\":\"text\",\"text\":\"second\"}]}}");
+    show("message_end no text", "{\"type\":\"event\",\"event\":{\"type\":\"message_end\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"only thinking\"},{\"type\":\"tool_use\",\"name\":\"x\"}]}}");
+
+    show("tool_queued command", "{\"type\":\"event\",\"event\":{\"type\":\"tool_queued\",\"toolName\":\"shell_command\",\"input\":{\"command\":\"cat hello.txt\",\"description\":\"read it\"}}}");
+    show("tool_queued args", "{\"type\":\"event\",\"event\":{\"type\":\"tool_queued\",\"toolName\":\"shell_command\",\"input\":{\"args\":[\"-qx\",\"teal\"],\"command\":\"grep\"}}}");
+    show("tool_queued field", "{\"type\":\"event\",\"event\":{\"type\":\"tool_queued\",\"toolName\":\"write_file\",\"input\":{\"file_path\":\"/sandbox/w1/hello.txt\",\"content\":\"hi\\n\"}}}");
+    show("tool_queued json", "{\"type\":\"event\",\"event\":{\"type\":\"tool_queued\",\"toolName\":\"mcp__x\",\"input\":{\"z\":1,\"a\":true}}}");
+
+    let long_cmd = "echo " + str_repeat("abcdefghij", 25);
+    let long_e = log_entry("{\"type\":\"event\",\"event\":{\"type\":\"tool_queued\",\"toolName\":\"shell_command\",\"input\":{\"command\":\"" + long_cmd + "\"}}}");
+    print("tool_queued long: len " + str(len(long_e)) + ", prefix [" + substr(long_e, 0, 22) + "], one line " + str(!str_contains(long_e, "\n")) + ", ends dots " + str(str_ends_with(long_e, "...")));
+
+    let mut lines = list str;
+    for (i in 1..9) { push(lines, "line " + str(i)); }
+    let body = str_join(lines, "\\n");
+    show("tool_completed 8 lines", "{\"type\":\"event\",\"event\":{\"type\":\"tool_completed\",\"toolName\":\"shell_command\",\"result\":[{\"type\":\"text\",\"text\":\"" + body + "\"}]}}");
+    show("tool_completed 8 lines bare", "{\"type\":\"event\",\"event\":{\"type\":\"tool_completed\",\"toolName\":\"shell_command\",\"result\":[{\"type\":\"text\",\"text\":\"one\\ntwo\\nthree\\nfour\\nfive\\nsix\\nseven\\neight\\n\"}]}}");
+    let cut_line = str_repeat("x", 205);
+    let cut_e = log_entry("{\"type\":\"event\",\"event\":{\"type\":\"tool_completed\",\"toolName\":\"read_file\",\"result\":[{\"type\":\"text\",\"text\":\"" + cut_line + "\"}]}}");
+    print("tool_completed cut: len " + str(len(cut_e)) + ", begins [" + substr(cut_e, 0, 5) + "]");
+    show("tool_completed empty", "{\"type\":\"event\",\"event\":{\"type\":\"tool_completed\",\"toolName\":\"x\",\"result\":[]}}");
+
+    show("result success", "{\"type\":\"result\",\"subtype\":\"success\",\"usage\":{\"inputTokens\":31289,\"outputTokens\":195},\"durationMs\":10}");
+    show("result error", "{\"type\":\"result\",\"subtype\":\"error\",\"usage\":{\"inputTokens\":10,\"outputTokens\":0},\"error\":\"Unable to connect\"}");
+
+    show("broken json", "{\"type\":\"event\",");
+    show("not json", "not json at all");
+    show("turn_start", "{\"type\":\"event\",\"event\":{\"type\":\"turn_start\",\"turnNumber\":1}}");
+    show("text_delta", "{\"type\":\"event\",\"event\":{\"type\":\"text_delta\",\"delta\":\"hi\"}}");
+
+    let evil = "{\"type\":\"event\",\"event\":{\"type\":\"message_end\",\"content\":[{\"type\":\"text\",\"text\":\"clean\\u001b[2Jred\\tend\"}]}}";
+    let raw = log_entry(evil);
+    print("escape entry has control: " + str(has_control(raw)));
+    let safe = log_safe(raw);
+    print("escape entry safe: [" + safe + "]");
+    print("escape entry safe has no control: " + str(!has_control(safe)));
+
+    let dirty = "a" + chr(27) + "[2Jb\tc" + chr(7) + chr(127) + "\nd";
+    print("log_safe: [" + shown(log_safe(dirty)) + "]");
+    print("log_safe plain unchanged: " + str(log_safe("plain text\nnext line") == "plain text\nnext line"));
+    // U+009B is a two-byte escape sequence start; other two-byte letters stay
+    let c1 = "a" + chr(194) + chr(155) + "2Jb" + chr(195) + chr(169) + chr(194) + chr(163);
+    print("log_safe drops U+009B: " + str(log_safe(c1) == "a2Jb" + chr(195) + chr(169) + chr(194) + chr(163)));
+    print("events drop it too: " + str(printable(c1) == "a 2Jb" + chr(195) + chr(169) + chr(194) + chr(163)));
+    return 0;
+}
