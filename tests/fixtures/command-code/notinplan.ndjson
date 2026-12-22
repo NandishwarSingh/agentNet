@@ -1,0 +1,6 @@
+{"type":"event","event":{"type":"run_start","sessionId":"recorded-notinplan"}}
+{"type":"event","event":{"type":"turn_start","turnNumber":1}}
+{"type":"event","event":{"type":"message_start"}}
+{"type":"event","event":{"type":"model_request_start","model":"zai-org/GLM-5.4"}}
+{"type":"event","event":{"type":"run_error","error":{"name":"TransportError","message":"POST /v1/generate → 403 error: MODEL_NOT_IN_PLAN: GLM-5.4 available in GOAT and above plans or extra on demand usage"}}}
+{"type":"result","subtype":"error","sessionId":"recorded-notinplan","usage":{"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0},"durationMs":999,"finalText":"","error":"Error: 403 MODEL_NOT_IN_PLAN: GLM-5.4 available in GOAT and above plans or extra on demand usage"}

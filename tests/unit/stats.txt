@@ -7,12 +7,12 @@ task 1: done, check passed, workers w1, runs 1, retries 0, turns 10, tool calls 
 task 2: failed, check failed, workers w1,w2, runs 3, retries 2, turns 13, tool calls 20, in 12500, out 850, cache 35000, 242500 ms
 task 3: done, check skipped, workers w2, runs 1, retries 0, turns 5, tool calls 9, in 4000, out 300, cache 10000, 45000 ms
 task 4: queued, check -, workers w1,w2, runs 3, retries 0, turns 7, tool calls 8, in 4300, out 310, cache 9000, 73000 ms
-worker w1: runs 4, tasks 3, in 15300, out 960, 108000 ms, ok=1 failed=0 connection=1 quota=1 crash=0 removed=0 stopped=1 cancelled=0
-worker w2: runs 4, tasks 3, in 17500, out 1300, 317500 ms, ok=1 failed=1 connection=0 quota=0 crash=1 removed=1 stopped=0 cancelled=0
+worker w1: runs 4, tasks 3, in 15300, out 960, 108000 ms, ok=1 failed=0 connection=1 quota=1 model=0 crash=0 removed=0 stopped=1 cancelled=0
+worker w2: runs 4, tasks 3, in 17500, out 1300, 317500 ms, ok=1 failed=1 connection=0 quota=0 model=0 crash=1 removed=1 stopped=0 cancelled=0
 total: runs 8, tasks 4, workers 2, retries 2, turns 35, tool calls 62, in 32800, out 2260, cache 94000, 425500 ms
 -- last 48 hours takes in task 5
 task 5: done, check passed, workers w1, runs 1, retries 0, turns 20, tool calls 40, in 50000, out 4000, cache 100000, 600000 ms
-worker w1: runs 5, tasks 4, in 65300, out 4960, 708000 ms, ok=2 failed=0 connection=1 quota=1 crash=0 removed=0 stopped=1 cancelled=0
+worker w1: runs 5, tasks 4, in 65300, out 4960, 708000 ms, ok=2 failed=0 connection=1 quota=1 model=0 crash=0 removed=0 stopped=1 cancelled=0
 total: runs 9, tasks 5, workers 2, retries 2, turns 55, tool calls 102, in 82800, out 6260, cache 194000, 1025500 ms
 -- since exactly task 1's end: it counts
 task 1: done, check passed, workers w1, runs 1, retries 0, turns 10, tool calls 25, in 12000, out 800, cache 40000, 65000 ms
@@ -20,7 +20,7 @@ task 4: queued, check -, workers w2,w1, runs 2, retries 0, turns 6, tool calls 8
 total: runs 3, tasks 2, workers 2, retries 0, turns 16, tool calls 33, in 15800, out 1090, cache 49000, 134000 ms
 -- a run whose task is gone, and a kind this version doesn't know
 task 9: -, check -, workers w3, runs 1, retries 0, turns 1, tool calls 1, in 10, out 1, cache 0, 1000 ms
-worker w3: runs 1, tasks 1, in 10, out 1, 1000 ms, ok=0 failed=0 connection=0 quota=0 crash=0 removed=0 stopped=0 cancelled=0
+worker w3: runs 1, tasks 1, in 10, out 1, 1000 ms, ok=0 failed=0 connection=0 quota=0 model=0 crash=0 removed=0 stopped=0 cancelled=0
 -- report
 ok true
 runs that finished in the last 24 hours
@@ -31,9 +31,9 @@ TASK  STATE   CHECK    WORKERS  RUNS  RETRIES  TURNS  TOOL-CALLS  TOKENS-IN  TOK
 3     done    skipped  w2       1     0        5      9           4000       300         10000       45s
 4     queued  -        w1,w2    3     0        7      8           4300       310         9000        1:13
 
-WORKER  RUNS  TASKS  TOKENS-IN  TOKENS-OUT  TIME  OK  FAILED  CONNECTION  QUOTA  CRASH  REMOVED  STOPPED  CANCELLED
-w1      4     3      15300      960         1:48  1   0       1           1      0      0        1        0
-w2      4     3      17500      1300        5:18  1   1       0           0      1      1        0        0
+WORKER  RUNS  TASKS  TOKENS-IN  TOKENS-OUT  TIME  OK  FAILED  CONNECTION  QUOTA  MODEL  CRASH  REMOVED  STOPPED  CANCELLED
+w1      4     3      15300      960         1:48  1   0       1           1      0      0      0        1        0
+w2      4     3      17500      1300        5:18  1   1       0           0      0      1      1        0        0
 
 total: 8 runs on 4 tasks by 2 workers, 2 retries, 35 turns, 62 tool calls, 32800 tokens in, 2260 tokens out, 94000 cache reads, run time 7:06
 no runs in the last 1 hour

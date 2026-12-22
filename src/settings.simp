@@ -1,6 +1,7 @@
 // Settings kept in SQLite, one value per name.
 
 import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
 
 fn setting_get(db: Db, name: str, fallback: str) -> str {
     let (st, pe) = db_prepare(db, "SELECT value FROM settings WHERE name = ?");
@@ -32,4 +33,14 @@ fn max_workers(db: Db) -> int {
     let n = int(raw);
     if (n <= 0) { return 4; }
     return n;
+}
+
+// The models to try, in order, when a worker's plan doesn't have the one it
+// was asked to use.
+fn fallback_models(db: Db) -> list str {
+    let mut out = list str;
+    let (parts, e) = str_split(setting_get(db, "fallback-models", ""), ",");
+    if (e != ok) { return out; }
+    for (i in 0..len(parts)) { if (str_trim(parts[i]) != "") { push(out, str_trim(parts[i])); } }
+    return out;
 }

@@ -33,7 +33,7 @@ fn usage() -> str {
         "                        in the last N hours (default 24)\n" +
         "  events [--since <id>] [--once]\n" +
         "                        follow the events that need the boss, one line each\n" +
-        "  set <name> <value>    change a setting (max-workers, 1 to 64)\n" +
+        "  set <name> <value>    change a setting (max-workers, fallback-models)\n" +
         "  get <name>            show a setting\n" +
         "  mcp                   the boss's tools over MCP (stdin and stdout)\n" +
         "  help                  this text\n" +

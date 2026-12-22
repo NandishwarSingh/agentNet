@@ -1,6 +1,7 @@
 // Telling failures apart (PLAN.md C2), and how long to wait.
 import "../../src/failures.simp";
 import "../../src/runner.simp";
+import "../../.toolchain/simple/lib/time.simp";
 
 fn r(outcome: str, code: int, error: str, stderr: str, final: str, session: str) -> RunResult {
     let mut x = run_result_empty();
@@ -32,5 +33,27 @@ fn main() -> int {
     print("pause for 'resets in 3 hours': " + str(pause_ms("limit resets in 3 hours")));
     print("pause for 'retry after 45': " + str(pause_ms("429: retry after 45")));
     print("pause with no time given (no AGENTNET_PAUSE_MS): " + str(pause_ms("Usage limit reached.")));
+    let mut plan = r("failed", 1, "Error: You've reached your weekly usage limit. Resets in 5d 7h (Sun 9:19 PM).", "", "", "s1");
+    plan.run_error = "POST /v1/generate → 429 error: You've reached your weekly usage limit for your plan. Your limit resets at 2026-12-27T15:49:23.772Z.";
+    print("weekly plan limit (real wording): " + failure_kind(plan));
+    print("model not in the plan (real wording): " + failure_kind(r("failed", 1, "Error: 403 MODEL_NOT_IN_PLAN: GLM-5.4 available in GOAT and above plans or extra on demand usage", "", "", "s1")));
+    let now = 1797926400000; // 2026-12-22T08:00:00Z
+    print("the exact reset time: " + utc_iso(paused_until(plan.run_error + "\n" + plan.error_text, now)));
+    print("only 'Resets in 5d 7h': " + utc_iso(paused_until(plan.error_text, now)));
+    print("'Resets in 2h 41m': " + utc_iso(paused_until("5-hour usage limit. Resets in 2h 41m (3:00 PM)", now)));
+    print("'resets in 3 hours': " + utc_iso(paused_until("limit resets in 3 hours", now)));
+    print("a time that's past: " + utc_iso(paused_until("limit reset at 2020-01-01T00:00:00Z", now)));
+    print("a time years off: " + utc_iso(paused_until("limit resets at 2099-01-01T00:00:00Z", now)));
+    print("cut off: " + utc_iso(paused_until("resets at 2026-12-27T15:49", now)));
+    print("a leap day: " + utc_iso(utc_time_in("2028-02-29T23:59:59Z")));
+    let mut options = list str;
+    push(options, "a"); push(options, "b"); push(options, "");
+    let mut tried = list str;
+    push(tried, "x");
+    for (i in 0..4) {
+        let (m, found) = next_model(options, tried);
+        print("next model: '" + m + "' " + str(found));
+        push(tried, m);
+    }
     return 0;
 }

@@ -5,6 +5,8 @@
 //   quota       the worker hit a usage or rate limit: pause that worker
 //               until its reset time (30 min if none is given) and give the
 //               task to another worker
+//   model       the worker's plan doesn't include the model: go on with the
+//               next one in fallback-models, and fail when none is left
 //   crash       the run died (killed by a signal, or ended without a
 //               result): run it again, keeping the partial work; give up
 //               after 3
@@ -36,7 +38,8 @@ fn failure_kind(r: RunResult) -> str {
         if (r.exit_code == 71 && str_contains(r.stderr, "execvp()")) { return "setup"; }
         if (str_contains(r.stderr, "bad interpreter")) { return "setup"; }
     }
-    let text = str_to_lower(r.error_text + "\n" + r.stderr);
+    let text = str_to_lower(r.error_text + "\n" + r.run_error + "\n" + r.stderr);
+    if (str_contains(text, "model_not_in_plan")) { return "model"; }
     let mut quota = list str;
     push(quota, "usage limit"); push(quota, "quota"); push(quota, "rate limit"); push(quota, "rate-limit");
     push(quota, "too many requests"); push(quota, " 429"); push(quota, "out of credits"); push(quota, "insufficient credit");
@@ -94,4 +97,91 @@ fn pause_ms(message: str) -> int {
         }
     }
     return env_int("AGENTNET_PAUSE_MS", 1800000);
+}
+
+fn digits_at(s: str, at: int, n: int) -> bool {
+    if (at + n > len(s)) { return false; }
+    for (i in at..at + n) { if (s[i] < '0' || s[i] > '9') { return false; } }
+    return true;
+}
+
+// Days from 1970-01-01 to a date.
+fn days_to(y_in: int, m: int, d: int) -> int {
+    let mut y = y_in;
+    if (m <= 2) { y = y - 1; }
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mut mp = m - 3;
+    if (m <= 2) { mp = m + 9; }
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+// The first UTC time like 2026-12-27T15:49:23.772Z in the text, as unix ms,
+// or 0. A part of a second counts as a whole one.
+fn utc_time_in(s: str) -> int {
+    for (i in 0..len(s)) {
+        if (!digits_at(s, i, 4) || !digits_at(s, i + 5, 2) || !digits_at(s, i + 8, 2)) { continue; }
+        if (!digits_at(s, i + 11, 2) || !digits_at(s, i + 14, 2) || !digits_at(s, i + 17, 2)) { continue; }
+        if (s[i + 4] != '-' || s[i + 7] != '-' || s[i + 10] != 'T' || s[i + 13] != ':' || s[i + 16] != ':') { continue; }
+        let mut end = i + 19;
+        let mut extra = 0;
+        if (end < len(s) && s[end] == '.') {
+            extra = 1;
+            end = end + 1;
+            while (digits_at(s, end, 1)) { end = end + 1; }
+        }
+        if (end >= len(s) || s[end] != 'Z') { continue; }
+        let days = days_to(int(substr(s, i, i + 4)), int(substr(s, i + 5, i + 7)), int(substr(s, i + 8, i + 10)));
+        let secs = int(substr(s, i + 11, i + 13)) * 3600 + int(substr(s, i + 14, i + 16)) * 60 + int(substr(s, i + 17, i + 19));
+        return (days * 86400 + secs + extra) * 1000;
+    }
+    return 0;
+}
+
+// "Resets in 5d 8h" as ms, or 0.
+fn short_wait_in(message: str) -> int {
+    let text = str_to_lower(message);
+    let at = str_find(text, "resets in ");
+    if (at < 0) { return 0; }
+    let mut i = at + 10;
+    let mut total = 0;
+    while (digits_at(text, i, 1)) {
+        let start = i;
+        while (digits_at(text, i, 1)) { i = i + 1; }
+        if (i >= len(text)) { break; }
+        let n = int(substr(text, start, i));
+        // a longer word, like "hours", is pause_ms's to read
+        if (i + 1 < len(text) && text[i + 1] >= 'a' && text[i + 1] <= 'z') { break; }
+        if (text[i] == 'd') { total = total + n * 86400000; }
+        else if (text[i] == 'h') { total = total + n * 3600000; }
+        else if (text[i] == 'm') { total = total + n * 60000; }
+        else if (text[i] == 's') { total = total + n * 1000; }
+        else { break; }
+        i = i + 1;
+        if (i < len(text) && text[i] == ' ') { i = i + 1; }
+    }
+    return total;
+}
+
+// When a worker that hit a limit can work again, unix ms: the exact time if
+// the message has one, else what it says about how long. A time that's past
+// or over 35 days off is a misreading, so it isn't used.
+fn paused_until(message: str, now: int) -> int {
+    let at = utc_time_in(message);
+    if (at > now && at < now + 35 * 86400000) { return at; }
+    let wait = short_wait_in(message);
+    if (wait > 0 && wait < 35 * 86400000) { return now + wait; }
+    return now + pause_ms(message);
+}
+
+// The first model in `options` that isn't in `tried`; false when none is
+// left. "" stands for Command Code's own default.
+fn next_model(options: list str, tried: list str) -> (str, bool) {
+    for (i in 0..len(options)) {
+        let mut seen = false;
+        for (k in 0..len(tried)) { if (tried[k] == options[i]) { seen = true; } }
+        if (!seen) { return options[i], true; }
+    }
+    return "", false;
 }

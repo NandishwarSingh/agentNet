@@ -204,6 +204,19 @@ fn unpause(db: Db, dir: str) {
     if (db_changes(db) > 0) { slog(dir, str(db_changes(db)) + " paused worker(s) ready again"); }
 }
 
+// Queued tasks meant for a worker that's paused for over an hour, usually
+// by a weekly limit, go to any worker, as long as another one is ready.
+fn free_stuck_tasks(db: Db, dir: str) {
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE state = 'queued' AND want_worker IN " +
+        "(SELECT name FROM workers WHERE state = 'paused' AND paused_until > ?) AND EXISTS (SELECT 1 FROM workers WHERE state = 'ready')");
+    if (pe != ok) { return; }
+    let _b = bind_int(st, 1, unix_ms() + 3600000);
+    let (_rc, se) = step(st);
+    let n = db_changes(db);
+    let _f = finalize(st);
+    if (se == ok && n > 0) { slog(dir, str(n) + " task(s) meant for a paused worker can go to any worker"); }
+}
+
 // Checks of tasks that were sent back or cancelled meanwhile are stopped.
 fn drop_stale_checks(db: Db, verifies: list Verify) -> list Verify {
     let mut still = list Verify;
@@ -259,6 +272,7 @@ fn cmd_serve(args: list str) -> int {
     let mut stop = 0;
     while (stop == 0) {
         unpause(db, dir);
+        free_stuck_tasks(db, dir);
         active = handle_removals(db, dir, active);
         active = handle_cancels(db, dir, active);
         verifies = begin_checks(db, dir, drop_stale_checks(db, verifies));

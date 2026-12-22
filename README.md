@@ -99,6 +99,14 @@ and prints the outcome, turns and tokens. Each worker gets 20 test ports on
 localhost (47800 up, in `TEST_PORT_LO` and `TEST_PORT_HI`) that only it can
 reach. At most 4 workers run at once; `agentNet set max-workers 2` changes that.
 
+Command Code plans don't include every model. When a worker's plan doesn't
+have the model it was asked to use, the task goes on with the next one in
+`fallback-models`, and then with the worker's own:
+
+```sh
+agentNet set fallback-models "qwen/qwen4-max, deepseek/deepseek-v4.1-flash"
+```
+
 ## Start it
 
 Start it from the repository you want to work on, since the boss works in
@@ -228,7 +236,11 @@ worker's own words, so a task about rate limits can't pause its worker.
 - A usage or rate limit pauses that worker until the reset time in Command
   Code's message (30 minutes if there's none), gives the task to another
   worker and sends one `worker w1 is down` line. The worker comes back by
-  itself.
+  itself. If the pause is over an hour, tasks meant for that worker go to any
+  other. After upgrading a plan, `agentNet rm` and `agentNet add --adopt` the
+  worker to use it before the reset time.
+- A model that isn't in the worker's plan is swapped for the next one in
+  `fallback-models`. The task fails when none is left.
 - A crash (the run was killed or ended without a result) runs again after 5
   and then 10 seconds. The third one fails the task.
 - A worker that can't start a task (its clone fails, or Command Code won't
@@ -284,7 +296,7 @@ stats [--hours N]     tokens, turns, time and retries per task and worker
                       in the last N hours (default 24)
 events [--since <id>] [--once]
                       follow the events that need the boss, one line each
-set <name> <value>    change a setting (max-workers, 1 to 64)
+set <name> <value>    change a setting (max-workers, fallback-models)
 get <name>            show a setting
 mcp                   the boss's tools over MCP (stdin and stdout)
 help                  this text

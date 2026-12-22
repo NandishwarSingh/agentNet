@@ -125,7 +125,12 @@ Some failures are handled without the boss:
 - A lost connection or a crash is retried on the count for its own kind, so
   three lost connections don't use up a task's crash retries. An answer from
   the boss starts the counts over.
-- A usage limit pauses the worker, and another one continues the task.
+- A usage limit pauses the worker until the reset time Command Code gives,
+  and another one continues the task. While the pause has more than an hour to
+  go, queued tasks meant for that worker go to any worker that's ready.
+- A model that isn't in the worker's plan: the task goes on with the next
+  model in the `fallback-models` setting, then the worker's own, and fails
+  when each has been refused. `agentNet logs` and the service log say which.
 - When the workspace can't be made or Command Code can't start, the worker is
   taken to be broken: it's paused for 30 minutes, the boss gets a worker-down
   line, and the task goes to another worker. If the task can't be started a

@@ -77,6 +77,15 @@ case "$prompt" in
                 echo "Error: Usage limit reached. Try again in 2 minutes." >&2; exit 1
             fi
             echo "quota-done-by-$AGENTNET_WORKER" >> README.md; cat "$f/simple.ndjson" ;;
+    weekly*) # the plan's weekly limit, on w1 only: the recording with its reset time moved to 2 days from now
+             if [ "$AGENTNET_WORKER" = w1 ]; then
+                 sed "s/2026-12-27T15:49:23/$(date -u -v+2d +%Y-%m-%dT%H:%M:%S)/" "$f/planlimit.ndjson"
+                 echo "Error: You've reached your weekly usage limit. Resets in 5d 7h (Sun 9:19 PM)." >&2; exit 1
+             fi
+             echo "weekly-done-by-$AGENTNET_WORKER" >> README.md; cat "$f/simple.ndjson" ;;
+    planned*) # only the model in-plan is in the plan
+              case " $* " in *" --model in-plan "*) echo "planned-done" >> README.md; cat "$f/simple.ndjson" ;;
+              *) cat "$f/notinplan.ndjson"; echo "Error: 403 MODEL_NOT_IN_PLAN: GLM-5.4 available in GOAT and above plans or extra on demand usage" >&2; exit 1 ;; esac ;;
     crashonce*) if [ ! -f "$HOME/crashed" ]; then touch "$HOME/crashed"; kill -9 $$; fi
                 echo "after-crash" >> README.md; cat "$f/simple.ndjson" ;;
     halfway*) printf '%s' "$2" > "$HOME/last-prompt"

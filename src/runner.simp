@@ -45,6 +45,7 @@ struct RunResult {
     stderr: str,
     cc_version: str,
     error_text: str,    // the result's "error" field, when it ended in one
+    run_error: str,     // the model API's own message behind it, more exact
     last_text: str,     // the worker's last finished message, for a handoff
     cur_text: str,      // the message it was writing when the stream ended
     blocked: int,       // tool results the sandbox refused
@@ -54,7 +55,7 @@ struct RunResult {
 fn run_result_empty() -> RunResult {
     return RunResult { outcome: "failed", session: "", stop_reason: "", final_text: "", turns: 0, tool_calls: 0,
         tokens_in: 0, tokens_out: 0, cache_read: 0, duration_ms: 0, exit_code: -1, stderr: "", cc_version: "unknown",
-        error_text: "", last_text: "", cur_text: "", blocked: 0, blocked_what: "" };
+        error_text: "", run_error: "", last_text: "", cur_text: "", blocked: 0, blocked_what: "" };
 }
 
 // The installed Command Code's version, from its package.json, found
@@ -127,6 +128,10 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
             if (et == "turn_start") { r.turns = r.turns + 1; }
             if (et == "tool_queued") { r.tool_calls = r.tool_calls + 1; }
             if (et == "message_start") { r.cur_text = ""; }
+            if (et == "run_error") {
+                let err = json_get_key(nodes, ev, "error");
+                if (err >= 0) { r.run_error = json_text(nodes, err, "message"); }
+            }
             if (et == "tool_completed") {
                 let res = json_get_key(nodes, ev, "result");
                 let mut text = "";

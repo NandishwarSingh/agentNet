@@ -6,7 +6,24 @@ import "workers.simp";
 import "settings.simp";
 
 fn setting_known(name: str) -> bool {
-    return name == "max-workers";
+    return name == "max-workers" || name == "fallback-models";
+}
+
+// Model names separated by commas, or nothing.
+fn model_list_ok(value: str) -> bool {
+    for (i in 0..len(value)) {
+        let c = value[i];
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!word && c != '-' && c != '.' && c != '_' && c != '/' && c != ':' && c != ',' && c != ' ') { return false; }
+    }
+    return true;
+}
+
+fn whole_number_ok(value: str) -> bool {
+    if (len(value) == 0) { return false; }
+    for (i in 0..len(value)) { if (value[i] < '0' || value[i] > '9') { return false; } }
+    let n = int(value);
+    return n >= 1 && n <= 64;
 }
 
 // agentNet set <name> <value>
@@ -18,17 +35,12 @@ fn cmd_set(args: list str) -> int {
         eprint("agentNet set: unknown setting: " + name);
         return 2;
     }
-    let mut digits = len(value) > 0;
-    for (i in 0..len(value)) {
-        if (value[i] < '0' || value[i] > '9') { digits = false; }
-    }
-    if (!digits) {
+    if (name == "max-workers" && !whole_number_ok(value)) {
         eprint("agentNet set: " + name + " must be a whole number from 1 to 64");
         return 2;
     }
-    let n = int(value);
-    if (n < 1 || n > 64) {
-        eprint("agentNet set: " + name + " must be a whole number from 1 to 64");
+    if (name == "fallback-models" && !model_list_ok(value)) {
+        eprint("agentNet set: " + name + " must be model names separated by commas");
         return 2;
     }
     let (db, _dir, oe) = open_state();
@@ -50,7 +62,7 @@ fn cmd_get(args: list str) -> int {
     }
     let (db, _dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet get: " + oe.msg); return 1; }
-    let mut value = setting_get(db, name, "4");
+    let mut value = setting_get(db, name, "");
     if (name == "max-workers") { value = str(max_workers(db)); }
     let _c = db_close(db);
     print(name + " = " + value);

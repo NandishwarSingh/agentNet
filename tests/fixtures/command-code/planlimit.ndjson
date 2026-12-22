@@ -1,0 +1,6 @@
+{"type":"event","event":{"type":"run_start","sessionId":"recorded-planlimit"}}
+{"type":"event","event":{"type":"turn_start","turnNumber":1}}
+{"type":"event","event":{"type":"message_start"}}
+{"type":"event","event":{"type":"model_request_start","model":"deepseek/deepseek-v4.1-flash"}}
+{"type":"event","event":{"type":"run_error","error":{"name":"TransportError","message":"POST /v1/generate → 429 error: You've reached your weekly usage limit for your plan. Your limit resets at 2026-12-27T15:49:23.772Z. Please wait for the window to reset or upgrade your plan to continue."}}}
+{"type":"result","subtype":"error","sessionId":"recorded-planlimit","usage":{"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0},"durationMs":1272,"finalText":"","error":"Error: You've reached your weekly usage limit. Resets in 5d 7h (Sun 9:19 PM).\nKeep going with /extra (pay-as-you-go at API cost, zero markup) or /upgrade."}

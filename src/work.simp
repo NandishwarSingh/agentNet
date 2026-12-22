@@ -82,7 +82,7 @@ fn work_over(a: Active) -> bool {
 }
 
 // One row per run in the runs table, whatever its end: kind is ok,
-// failed, connection, quota, crash, removed, stopped or cancelled.
+// failed, connection, quota, model, crash, removed, stopped or cancelled.
 fn record_run(db: Db, a: Active, r: RunResult, kind: str) {
     let (st, pe) = db_prepare(db, "INSERT INTO runs (task_id, worker, model, started_at, finished_at, outcome, kind, turns, tool_calls, tokens_in, tokens_out, cache_read, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if (pe != ok) { return; }
@@ -275,6 +275,41 @@ fn advance_setup(db: Db, dir: str, a_in: Active) -> (Active, bool) {
     return b, going;
 }
 
+fn model_name(model: str) -> str {
+    if (model == "") { return "Command Code's default model"; }
+    return model;
+}
+
+// The models this task was refused for not being in a plan.
+fn refused_models(db: Db, task_id: int) -> list str {
+    let mut out = list str;
+    let (st, pe) = db_prepare(db, "SELECT DISTINCT model FROM runs WHERE task_id = ? AND kind = 'model'");
+    if (pe != ok) { return out; }
+    let _b = bind_int(st, 1, task_id);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, column_text(st, 0));
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+// Give the task its next model: from fallback-models, then the worker's own.
+fn switch_model(db: Db, a: Active) -> (str, bool) {
+    let mut options = fallback_models(db);
+    push(options, a.w.model);
+    let (next, found) = next_model(options, refused_models(db, a.task_id));
+    if (!found) { return "", false; }
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET model = ? WHERE id = ?");
+    if (pe != ok) { return "", false; }
+    let _1 = bind_text(st, 1, next);
+    let _2 = bind_int(st, 2, a.task_id);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    return next, se == ok;
+}
+
 // The run ended. A failure worth handling without the boss (failures.simp)
 // sends the task back to the queue with its partial work, pausing the
 // worker after a limit, or fails it after too many tries.
@@ -299,10 +334,18 @@ fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
     }
     record_run(db, a, a.r, kind);
     if (kind == "quota") {
-        let until = unix_ms() + pause_ms(msg);
+        let until = paused_until(a.r.run_error + "\n" + msg, unix_ms());
         pause_worker(db, a.worker, until, first);
         slog(dir, a.worker + " paused until " + utc_iso(until) + " (" + first + ")");
         a.requeue = "worker " + a.worker + " hit a usage limit";
+    }
+    if (kind == "model") {
+        let (next, found) = switch_model(db, a);
+        if (!found) {
+            fail_task(db, dir, a, "no model left to try, " + model_name(a.model) + " isn't in " + a.worker + "'s plan: " + msg);
+            return a, false;
+        }
+        a.requeue = model_name(a.model) + " isn't in " + a.worker + "'s plan, going on with " + model_name(next);
     }
     if (kind == "connection" || kind == "crash") {
         let attempt = task_tries(db, a.task_id, kind) + 1;

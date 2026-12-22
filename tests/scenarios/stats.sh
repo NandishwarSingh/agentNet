@@ -46,9 +46,9 @@ grep -qE '^2 +failed +failed +w1,w2 +3 +2 +13 +20 +12500 +850 +35000 +4:03$' "$t
 grep -qE '^3 +done +skipped +w2 +1 +0 +5 +9 +4000 +300 +10000 +45s$' "$tmp/out" && ok "a task whose check was skipped" || no "task 3"
 grep -qE '^4 +queued +- +w1,w2 +3 +0 +7 +8 +4300 +310 +9000 +1:13$' "$tmp/out" && ok "quota, removed and stopped aren't retries; unchecked shows -" || no "task 4"
 grep -q '^5 ' "$tmp/out" && no "task 5 is outside the window" || ok "task 5 is outside the window"
-grep -qE '^WORKER +RUNS +TASKS +TOKENS-IN +TOKENS-OUT +TIME +OK +FAILED +CONNECTION +QUOTA +CRASH +REMOVED +STOPPED +CANCELLED$' "$tmp/out" && ok "worker columns" || no "worker columns"
-grep -qE '^w1 +4 +3 +15300 +960 +1:48 +1 +0 +1 +1 +0 +0 +1 +0$' "$tmp/out" && ok "w1's runs, tasks, tokens, time and ends" || no "w1"
-grep -qE '^w2 +4 +3 +17500 +1300 +5:18 +1 +1 +0 +0 +1 +1 +0 +0$' "$tmp/out" && ok "w2's runs, tasks, tokens, time and ends" || no "w2"
+grep -qE '^WORKER +RUNS +TASKS +TOKENS-IN +TOKENS-OUT +TIME +OK +FAILED +CONNECTION +QUOTA +MODEL +CRASH +REMOVED +STOPPED +CANCELLED$' "$tmp/out" && ok "worker columns" || no "worker columns"
+grep -qE '^w1 +4 +3 +15300 +960 +1:48 +1 +0 +1 +1 +0 +0 +0 +1 +0$' "$tmp/out" && ok "w1's runs, tasks, tokens, time and ends" || no "w1"
+grep -qE '^w2 +4 +3 +17500 +1300 +5:18 +1 +1 +0 +0 +0 +1 +1 +0 +0$' "$tmp/out" && ok "w2's runs, tasks, tokens, time and ends" || no "w2"
 grep -qx 'total: 8 runs on 4 tasks by 2 workers, 2 retries, 35 turns, 62 tool calls, 32800 tokens in, 2260 tokens out, 94000 cache reads, run time 7:06' "$tmp/out" && ok "totals" || no "totals"
 
 run stats --hours 48 && grep -qE '^5 +done +passed +w1 +1 +0 +20 +40 +50000 +4000 +100000 +10:00$' "$tmp/out" && grep -q '^total: 9 runs on 5 tasks by 2 workers, ' "$tmp/out" && grep -qE '^w1 +5 +4 ' "$tmp/out" && ok "--hours 48 takes in the older run" || no "--hours 48"

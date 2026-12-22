@@ -22,7 +22,7 @@ usage: agentNet <command> [arguments]
                         in the last N hours (default 24)
   events [--since <id>] [--once]
                         follow the events that need the boss, one line each
-  set <name> <value>    change a setting (max-workers, 1 to 64)
+  set <name> <value>    change a setting (max-workers, fallback-models)
   get <name>            show a setting
   mcp                   the boss's tools over MCP (stdin and stdout)
   help                  this text
