@@ -1,0 +1,155 @@
+// When the boss is told that a worker is free: passes of assign over a list
+// of running work made by hand, so no worker is started. No queued task here
+// can be claimed: each one is waiting for its retry.
+import "../../src/work.simp";
+import "../../src/workers.simp";
+import "../../src/tasks.simp";
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+import "../../.toolchain/simple/lib/time.simp";
+
+fn sql(db: Db, text: str) {
+    let e = db_exec(db, text);
+    if (e != ok) { print("FAIL " + text + ": " + e.msg); }
+}
+
+fn add(db: Db, name: str, kind: str, state: str, port: int) {
+    let mut w = worker_none();
+    w.name = name;
+    w.sandbox = "/nowhere/" + name;
+    w.kind = kind;
+    w.state = state;
+    w.port_lo = port;
+    let e = worker_insert(db, w);
+    if (e != ok) { print("FAIL add " + name + ": " + e.msg); }
+}
+
+// A queued task whose retry is due in an hour.
+fn waiting(db: Db, want: str) -> int {
+    let mut t = task_none();
+    t.repo = "/repo";
+    t.base = "abc123";
+    t.instructions = "later";
+    t.want_worker = want;
+    let (id, e) = task_create(db, t);
+    if (e != ok) { print("FAIL task: " + e.msg); }
+    sql(db, "UPDATE tasks SET not_before = " + str(unix_ms() + 3600000) + " WHERE id = " + str(id));
+    return id;
+}
+
+// The workers named are working, on tasks no other part of this looks at.
+fn at_work(names: list str) -> list Active {
+    let mut out = list Active;
+    for (i in 0..len(names)) {
+        let mut w = worker_none();
+        w.name = names[i];
+        push(out, active_new(w, task_none()));
+    }
+    return out;
+}
+
+fn none() -> list str { return list str; }
+
+fn one(a: str) -> list str {
+    let mut l = list str;
+    push(l, a);
+    return l;
+}
+
+fn two(a: str, b: str) -> list str {
+    let mut l = one(a);
+    push(l, b);
+    return l;
+}
+
+// A pass of the service's loop with these workers at work, printing who the
+// boss was told about in it.
+fn pass(db: Db, dir: str, what: str, busy: list str, known: map str str) -> map str str {
+    sql(db, "DELETE FROM events");
+    let (_a, now) = assign(db, dir, at_work(busy), known);
+    let mut told = "";
+    let (st, pe) = db_prepare(db, "SELECT worker FROM events WHERE kind = 'worker-free' ORDER BY id");
+    if (pe != ok) { print("FAIL events: " + pe.msg); return now; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        told = told + " " + column_text(st, 0);
+    }
+    let _f = finalize(st);
+    if (told == "") { told = " nobody"; }
+    print(what + ":" + told);
+    return now;
+}
+
+fn main() -> int {
+    let (tmp, _te) = make_temp_dir("agentnet-free-");
+    let (db, oe) = db_open_state(db_path(tmp));
+    if (oe != ok) { print("FAIL open: " + oe.msg); return 1; }
+    add(db, "w1", "command-code", "ready", 1000);
+    add(db, "w2", "command-code", "ready", 1020);
+    add(db, "w3", "command-code", "paused", 1040);
+
+    let mut k = known_workers(db);
+    k = pass(db, tmp, "free at the start", none(), k);
+    sql(db, "UPDATE workers SET state = 'ready'");
+    k = pass(db, tmp, "w3 was paused at the start, its time is up", none(), k);
+
+    k = pass(db, tmp, "w1 works", one("w1"), k);
+    k = pass(db, tmp, "w1 is done", none(), k);
+    k = pass(db, tmp, "and still free", none(), k);
+    k = pass(db, tmp, "w1 works again", one("w1"), k);
+    k = pass(db, tmp, "w1 is done again", none(), k);
+
+    k = pass(db, tmp, "w1 and w2 work", two("w1", "w2"), k);
+    let t1 = waiting(db, "w1");
+    k = pass(db, tmp, "both are done, a retry for w1 waits", none(), k);
+    k = pass(db, tmp, "it still waits", none(), k);
+    let _m1 = task_move(db, t1, "queued", "cancelled", "");
+    k = pass(db, tmp, "it's cancelled", none(), k);
+
+    sql(db, "UPDATE workers SET state = 'paused' WHERE name = 'w1'; UPDATE workers SET state = 'needs-login' WHERE name = 'w2'");
+    k = pass(db, tmp, "w1 is paused, w2 logged out", none(), k);
+    sql(db, "UPDATE workers SET state = 'ready'");
+    k = pass(db, tmp, "both are ready", none(), k);
+
+    sql(db, "INSERT INTO settings (name, value) VALUES ('max-workers', '1')");
+    k = pass(db, tmp, "w1 and w2 work, the limit is now 1", two("w1", "w2"), k);
+    k = pass(db, tmp, "w1 is done and held back", one("w2"), k);
+    k = pass(db, tmp, "w2 is done too, nobody is held back", none(), k);
+    sql(db, "DELETE FROM settings");
+
+    k = pass(db, tmp, "w1 works", one("w1"), k);
+    sql(db, "INSERT INTO tasks (id, repo, base, instructions, state, worker, created_at) VALUES (50, '/repo', 'abc123', 'x', 'running', 'w1', 1)");
+    k = pass(db, tmp, "its end couldn't be recorded", none(), k);
+    let _m2 = task_move(db, 50, "running", "failed", "");
+    k = pass(db, tmp, "now it is", none(), k);
+
+    add(db, "c1", "claude", "needs-login", 1060);
+    k = pass(db, tmp, "c1 is added", none(), k);
+    sql(db, "UPDATE workers SET state = 'ready'");
+    k = pass(db, tmp, "c1 is logged in for the first time", none(), k);
+    k = pass(db, tmp, "c1 and w1 work", two("c1", "w1"), k);
+    let t2 = waiting(db, "");
+    k = pass(db, tmp, "both are done, a retry only w1 may take waits", none(), k);
+    let _m3 = task_move(db, t2, "queued", "cancelled", "");
+    k = pass(db, tmp, "it's cancelled", none(), k);
+
+    k = pass(db, tmp, "w1 works", one("w1"), k);
+    sql(db, "UPDATE workers SET state = 'removing' WHERE name = 'w1'");
+    k = pass(db, tmp, "w1 is being removed", one("w1"), k);
+    k = pass(db, tmp, "its task is off", none(), k);
+    sql(db, "DELETE FROM workers WHERE name = 'w1'");
+    k = pass(db, tmp, "it's gone", none(), k);
+    add(db, "w1", "command-code", "needs-login", 1000);
+    k = pass(db, tmp, "a new w1 is added", none(), k);
+    sql(db, "UPDATE workers SET state = 'ready'");
+    k = pass(db, tmp, "the new w1 is logged in", none(), k);
+    print("known: " + str(len(k)));
+
+    let _c = db_close(db);
+    let _r = remove_tree(tmp);
+    return 0;
+}

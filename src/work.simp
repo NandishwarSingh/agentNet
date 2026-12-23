@@ -541,26 +541,71 @@ fn work_advance(db: Db, dir: str, a: Active) -> (Active, bool) {
     return a, false;
 }
 
-// Give each idle, logged-in worker its next task.
-fn assign(db: Db, dir: str, active_in: list Active) -> list Active {
+// What the service last knew of each worker, by name, so the boss is told
+// once when one runs out of work:
+//
+//   new    added since the service started, and not ready yet
+//   free   ready with nothing to do; the boss knows, or it isn't news
+//   busy   working, paused or logged out: being free after that is news
+//
+// This is where it starts. It's kept in memory only: a worker that's free
+// when the service starts isn't news.
+fn known_workers(db: Db) -> map str str {
+    let mut known = map str str;
+    let (ws, le) = worker_list(db);
+    if (le != ok) { return known; }
+    for (i in 0..len(ws)) {
+        known[ws[i].name] = "busy";
+        if (ws[i].state == "ready") { known[ws[i].name] = "free"; }
+    }
+    return known;
+}
+
+// A ready worker found no task to take: tell the boss if that's news.
+// Returns what the worker is now.
+fn out_of_work(db: Db, name: str, was: str) -> str {
+    if (was != "busy") { return "free"; }
+    // it stays busy while a retry waits, or when this can't be read or
+    // recorded, and the next pass looks again
+    let (ahead, ae) = work_ahead(db, name);
+    if (ae != ok || ahead) { return was; }
+    let ee = event_add(db, "worker-free", 0, name, "");
+    if (ee != ok) { return was; }
+    return "free";
+}
+
+// Give each idle, logged-in worker its next task, and tell the boss when one
+// has run out of them. Returns the work under way and what's known of each
+// worker now.
+fn assign(db: Db, dir: str, active_in: list Active, known_in: map str str) -> (list Active, map str str) {
     let mut active = active_in;
     let (ws, le) = worker_list(db);
-    if (le != ok) { slog(dir, "can't list workers: " + le.msg); return active; }
+    if (le != ok) { slog(dir, "can't list workers: " + le.msg); return active, known_in; }
     let limit = max_workers(db);
+    // made anew, so a removed worker is forgotten before its name is reused
+    let mut known = map str str;
     for (i in 0..len(ws)) {
-        if (len(active) >= limit) { break; }
         let w = ws[i];
-        if (w.state != "ready") { continue; }
+        let mut was = "new";
+        if (has(known_in, w.name)) { was = known_in[w.name]; }
+        known[w.name] = was;
+        if (w.state != "ready") {
+            if (was != "new") { known[w.name] = "busy"; }
+            continue;
+        }
         let mut busy = false;
         for (k in 0..len(active)) { if (active[k].worker == w.name) { busy = true; } }
-        if (busy) { continue; }
+        if (busy) { known[w.name] = "busy"; continue; }
+        // held back by the limit: it can't take a task, so it isn't free
+        if (len(active) >= limit) { continue; }
         let (t, got, ce) = task_claim(db, w.name);
         if (ce != ok) { slog(dir, "claim for " + w.name + ": " + ce.msg); continue; }
-        if (!got) { continue; }
+        if (!got) { known[w.name] = out_of_work(db, w.name, was); continue; }
+        known[w.name] = "busy";
         let (a, going) = work_start(db, dir, w, t);
         if (going) { push(active, a); }
     }
-    return active;
+    return active, known;
 }
 
 // Kill the setup or collect job.

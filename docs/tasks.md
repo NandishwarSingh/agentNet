@@ -183,7 +183,15 @@ Some failures are handled without the boss:
 <time> task 5 (w1) needs an answer: <first line of the question>
 <time> task 6 (w1) is stalled: 5 min of thinking without using a tool; it's started again if that goes on
 <time> worker w1 is down: paused until <time>: <the limit message>
+<time> worker w1 is free: nothing is queued for it
 ```
+
+A worker is free when it's ready, its last task is over and collected, and
+there's no queued task it could take, not even one waiting out a retry delay.
+The line comes once, when the worker gets there from a task, a pause or a lost
+login, and again after its next task. A worker that's free when the service
+starts, or that was just added, gets no line, and neither does one held back by
+`max-workers`.
 
 Queued, running, done, requeued and cancelled stay quiet. With no options it
 prints only what happens from now on; `--since <event id>` starts after that

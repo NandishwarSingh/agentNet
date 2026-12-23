@@ -197,14 +197,31 @@ fn task_move(db: Db, id: int, from: str, to: str, detail: str) -> error {
     return task_move_set(db, id, from, to, list str, detail);
 }
 
-// The oldest queued task this worker may take (one for it by name, or for
-// any worker), moved to running for it. got = false when there's none. If
-// another claimer takes the same task first, it looks again.
+// Which queued tasks the worker bound as ?1 may take, as SQL: those for it
+// by name, and those for any worker, which Claude Code workers take only when
+// there are no others. Whether a retry is due yet is a separate matter.
+fn may_take() -> str {
+    return "state = 'queued' AND (want_worker = ?1 OR (want_worker = '' AND " +
+        "(NOT EXISTS (SELECT 1 FROM workers WHERE name = ?1 AND kind = 'claude') OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude'))))";
+}
+
+// Does this worker have work ahead: a queued task it may take, even one
+// waiting for its retry, or one whose end couldn't be recorded yet?
+fn work_ahead(db: Db, worker: str) -> (bool, error) {
+    let (st, pe) = db_prepare(db, "SELECT 1 FROM tasks WHERE (" + may_take() + ") OR (state = 'running' AND worker = ?1) LIMIT 1");
+    if (pe != ok) { return false, pe; }
+    let _b = bind_text(st, 1, worker);
+    let (rc, se) = step(st);
+    let _f = finalize(st);
+    return se == ok && rc == sqlite_step_row(), se;
+}
+
+// The oldest queued task this worker may take, moved to running for it.
+// got = false when there's none. If another claimer takes the same task
+// first, it looks again.
 fn task_claim(db: Db, worker: str) -> (Task, bool, error) {
     for (attempt in 0..5) {
-        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'queued' AND (want_worker = ?1 OR (want_worker = '' AND " +
-            "(NOT EXISTS (SELECT 1 FROM workers WHERE name = ?1 AND kind = 'claude') OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude')))) " +
-            "AND not_before <= ?2 ORDER BY id LIMIT 1");
+        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE " + may_take() + " AND not_before <= ?2 ORDER BY id LIMIT 1");
         if (pe != ok) { return task_none(), false, pe; }
         let _b = bind_text(st, 1, worker);
         let _n = bind_int(st, 2, unix_ms());

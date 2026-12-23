@@ -1,0 +1,31 @@
+free at the start: nobody
+w3 was paused at the start, its time is up: w3
+w1 works: nobody
+w1 is done: w1
+and still free: nobody
+w1 works again: nobody
+w1 is done again: w1
+w1 and w2 work: nobody
+both are done, a retry for w1 waits: w2
+it still waits: nobody
+it's cancelled: w1
+w1 is paused, w2 logged out: nobody
+both are ready: w1 w2
+w1 and w2 work, the limit is now 1: nobody
+w1 is done and held back: nobody
+w2 is done too, nobody is held back: w1 w2
+w1 works: nobody
+its end couldn't be recorded: nobody
+now it is: w1
+c1 is added: nobody
+c1 is logged in for the first time: nobody
+c1 and w1 work: nobody
+both are done, a retry only w1 may take waits: c1
+it's cancelled: w1
+w1 works: nobody
+w1 is being removed: nobody
+its task is off: nobody
+it's gone: nobody
+a new w1 is added: nobody
+the new w1 is logged in: nobody
+known: 4

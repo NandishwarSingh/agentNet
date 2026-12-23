@@ -32,7 +32,8 @@ wait_for 15 '[ "$(state 1)" = needs-input ]' && ok "a question puts the task in 
 sleep 1
 [ -z "$(db "SELECT verify FROM tasks WHERE id = 1")" ] && [ "$(state 1)" = needs-input ] && ok "and nothing is checked yet" || no "checked: $(db "SELECT verify FROM tasks WHERE id = 1")"
 n=$("$bin" events --since 0 --once | grep -c 'task 1 (w1) needs an answer: Which colour, red or blue?$')
-[ "$n" = 1 ] && [ "$("$bin" events --since 0 --once | wc -l | tr -d ' ')" = 1 ] && ok "the boss gets one line, with the question" || no "events: $("$bin" events --since 0 --once)"
+[ "$n" = 1 ] && [ "$("$bin" events --since 0 --once | wc -l | tr -d ' ')" = 2 ] && ok "the boss gets one line, with the question" || no "events: $("$bin" events --since 0 --once)"
+"$bin" events --since 0 --once | grep -q ' worker w1 is free: nothing is queued for it$' && ok "and one that the worker is free meanwhile" || no "no free line"
 grep -q '^+asked' "$AGENTNET_HOME/tasks/1/changes.diff" && ok "its changes so far are kept" || no "no diff"
 "$bin" status | grep -q '^waiting for an answer: task 1$' && ok "status says it's waiting" || no "status"
 r=$(result 1)

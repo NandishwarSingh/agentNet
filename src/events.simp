@@ -3,7 +3,8 @@
 // in on a timer.
 //
 // Lines are for: a task's check passed, failed or was skipped (no test
-// command), a task failed, a task needs input, and a worker went down.
+// command), a task failed, a task needs input, a worker went down, and a
+// worker ran out of work.
 // Queued, running, done-before-checking, requeued and cancelled stay
 // quiet. Lines go straight to fd 1, unbuffered, so a pipe sees each one at
 // once.
@@ -16,7 +17,7 @@ import "cli.simp";
 import "workers.simp";
 
 fn boss_kinds() -> str {
-    return "'verified', 'verify-failed', 'verify-skipped', 'failed', 'needs-input', 'worker-down', 'stalled'";
+    return "'verified', 'verify-failed', 'verify-skipped', 'failed', 'needs-input', 'worker-down', 'worker-free', 'stalled'";
 }
 
 fn first_line(s: str) -> str {
@@ -68,6 +69,7 @@ fn event_line(at: int, kind: str, task_id: int, worker: str, detail_in: str) -> 
     else if (kind == "needs-input") { what = "needs an answer: " + first_line(detail); }
     else if (kind == "stalled") { what = "is stalled: " + detail; }
     else if (kind == "worker-down") { return printable(utc_iso(at) + " worker " + worker + " is down: " + first_line(detail)); }
+    else if (kind == "worker-free") { return printable(utc_iso(at) + " worker " + worker + " is free: nothing is queued for it"); }
     else { what = kind + ": " + first_line(detail); }
     let mut who = "";
     if (worker != "") { who = " (" + worker + ")"; }

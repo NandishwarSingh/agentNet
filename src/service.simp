@@ -274,6 +274,7 @@ fn cmd_serve(args: list str) -> int {
     unsafe { let _sid = setsid(); }
     verify_clear_old(dir);
     slog(dir, "service started, pid " + str(my_pid()));
+    let mut known = known_workers(db);
     let mut active = recover_running(db, dir, list Active, "requeued after a restart");
     let mut verifies = list Verify;
     let mut lc = login_check_none();
@@ -286,7 +287,9 @@ fn cmd_serve(args: list str) -> int {
         active = watch_stalls(db, dir, active);
         verifies = begin_checks(db, dir, drop_stale_checks(db, verifies));
         active = recover_running(db, dir, active, "requeued: the end of its run couldn't be recorded");
-        active = assign(db, dir, active);
+        let (assigned, known_now) = assign(db, dir, active, known);
+        active = assigned;
+        known = known_now;
         if (!lc.running && unix_ms() >= lc.next_at) { lc = login_check_start(db, dir, lc); }
         let mut fds = list int;
         for (k in 0..len(active)) {
