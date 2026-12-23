@@ -53,7 +53,9 @@ kill -0 "$pid" 2>/dev/null && no "service process still alive" || ok "the servic
 "$bin" down | grep -q "isn't running" && ok "down again says it isn't running" || no "second down"
 
 db "INSERT INTO service (id, pid, started_at) VALUES (1, 999999, 0)"
-"$bin" up --no-boss | grep -q 'agentNet is running' && ok "a dead service's leftover record doesn't block up" || no "stale record"
+( "$bin" up --no-boss 2>&1 | cat > "$tmp/up.out"; touch "$tmp/up.done" ) &
+wait_for 10 'grep -q "agentNet is running" "$tmp/up.out"' && ok "a dead service's leftover record doesn't block up" || no "stale record"
+wait_for 10 '[ -f "$tmp/up.done" ]' && ok "and nothing waits for the service to let go of up's output" || no "up's output is still open"
 wait_for 10 '[ "$(state $hang)" = running ]' && ok "the requeued task runs again after a restart" || no "resume after restart"
 "$bin" down > /dev/null
 exit $fail

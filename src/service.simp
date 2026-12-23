@@ -37,11 +37,27 @@ import "work.simp";
 
 extern fn getpid() -> i32;
 extern fn setsid() -> i32;
+extern fn fopen(path: str, mode: str) -> *u8;
+extern fn fileno(fp: *u8) -> i32;
+extern fn fclose(fp: *u8) -> i32;
+extern fn dup2(from: i32, to: i32) -> i32;
 
 fn my_pid() -> int {
     let mut p = i32(0);
     unsafe { p = getpid(); }
     return int(p);
+}
+
+// Error output goes to the service log. The one inherited from agentNet up
+// may be a pipe, and whoever reads it would wait until the service stops.
+fn errors_to_log(dir: str) {
+    unsafe {
+        let f = fopen(dir + "/service.log", "a");
+        if (f != null) {
+            let _d = dup2(fileno(f), i32(2));
+            let _c = fclose(f);
+        }
+    }
 }
 
 // Claim the service slot for this process. Fails if a live service has it.
@@ -269,6 +285,7 @@ fn cmd_serve(args: list str) -> int {
     if (ce != ok) { eprint("agentNet serve: " + ce.msg); let _c = db_close(db); return 1; }
     // away from the terminal agentNet up ran in, so no worker inherits it
     unsafe { let _sid = setsid(); }
+    errors_to_log(dir);
     verify_clear_old(dir);
     slog(dir, "service started, pid " + str(my_pid()));
     let mut known = known_workers(db);
