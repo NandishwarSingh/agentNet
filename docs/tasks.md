@@ -90,9 +90,13 @@ Task:
 <instructions>
 ```
 
-The raw event stream of the run is appended to
+The event stream of the run is appended to
 `~/.agentnet/tasks/<id>/events.ndjson`, and one row per run goes in the `runs`
-table (worker, model, outcome, turns, tool calls, tokens, time).
+table (worker, model, outcome, turns, tool calls, tokens, time). The updates
+Command Code sends while a command runs are left out: each one repeats the
+command's latest output, and one program that printed without stopping filled
+2.5 GB. The output is in the event for the command's end. If the run stops
+before the command does, its last update is kept.
 
 ## Collecting the changes
 

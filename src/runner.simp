@@ -26,7 +26,7 @@ struct RunOpts {
     resume: str,     // a session id to continue, or ""
     dir: str,        // folder inside the worker's home to run in, "" for the home
     timeout_ms: int,
-    log_path: str,   // where the raw event stream is appended, "" for none
+    log_path: str,   // where the event stream is appended, "" for none
 }
 
 fn run_opts() -> RunOpts {
@@ -216,6 +216,7 @@ struct RunHandle {
     err_text: str,
     deadline: int,
     log_path: str,
+    last_update: str,  // the running command's latest output, not in the log yet
     result: RunResult,
     started: bool,
     exited: bool,    // the program has ended; its pipes may still be open
@@ -225,7 +226,7 @@ struct RunHandle {
 }
 
 fn run_handle_none() -> RunHandle {
-    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
+    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", last_update: "", result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
 }
 
 fn command_code_run_cmd(prompt: str, o: RunOpts) -> list str {
@@ -303,6 +304,18 @@ fn run_late(h: RunHandle) -> bool {
     return h.started && now_ms() >= h.deadline;
 }
 
+// While a command runs, Command Code sends its latest output, up to 96 KB,
+// again with every update, and all of it once more when the command ends. A
+// program that prints without stopping would fill the disk with its updates,
+// so the log leaves them out.
+fn is_tool_update(line: str) -> bool {
+    return str_starts_with(line, "{\"type\":\"event\",\"event\":{\"type\":\"tool_update\"");
+}
+
+fn log_append(h: RunHandle, text: str) {
+    if (h.log_path != "" && len(text) > 0) { let _l = append_file(h.log_path, text); }
+}
+
 // Read whatever is ready. rev_out and rev_err are poll's revents for the
 // handle's two fds (0 when not polled or nothing to report).
 fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
@@ -317,15 +330,21 @@ fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
             let _x = fd_close(h.out_fd);
             h.out_fd = -1;
         } else {
-            if (h.log_path != "") { let _l = append_file(h.log_path, chunk); }
             h.pending = h.pending + chunk;
+            let mut kept = list str;
             let tools = h.result.tool_calls + h.result.tools_ended;
             while (true) {
                 let nl = str_find(h.pending, "\n");
                 if (nl < 0) { break; }
-                h.result = run_take_line(h.result, substr(h.pending, 0, nl));
+                let line = substr(h.pending, 0, nl);
                 h.pending = substr(h.pending, nl + 1, len(h.pending));
+                if (is_tool_update(line)) { h.last_update = line; continue; }
+                let ended = h.result.tools_ended;
+                h.result = run_take_line(h.result, line);
+                if (h.result.tools_ended != ended) { h.last_update = ""; }
+                push(kept, line + "\n");
             }
+            log_append(h, str_join(kept, ""));
             if (h.result.tool_calls + h.result.tools_ended != tools) { h.tool_at = now_ms(); }
         }
     }
@@ -361,6 +380,9 @@ fn run_finish(h_in: RunHandle) -> RunResult {
     let timed_out = run_late(h) && run_open(h);
     if (timed_out) { let _k = run_stop(h, 9); }
     if (len(h.pending) > 0) { h.result = run_take_line(h.result, h.pending); }
+    // a command that never ended has its output nowhere else
+    if (h.last_update != "" && h.result.tool_calls > h.result.tools_ended) { log_append(h, h.last_update + "\n"); }
+    if (len(h.pending) > 0 && !is_tool_update(h.pending)) { log_append(h, h.pending + "\n"); }
     if (h.out_fd >= 0) { let _a = fd_close(h.out_fd); }
     if (h.err_fd >= 0) { let _b = fd_close(h.err_fd); }
     let mut r = h.result;
