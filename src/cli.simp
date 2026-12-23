@@ -22,7 +22,7 @@ fn usage() -> str {
         "                        run one prompt on a worker now and show the result\n" +
         "  exec <name> [--] <command> [args...]\n" +
         "                        run a command in a worker's sandbox\n" +
-        "  task \"<instructions>\" --repo <path> [--base <rev>] [--test \"<cmd>\"] [--worker <name>] [--model <m>] [--effort <e>]\n" +
+        "  task \"<instructions>\" --repo <path> [--base <rev>] [--test \"<cmd>\"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]\n" +
         "                        queue a task\n" +
         "  tasks [--state <state>]  the tasks and where each stands\n" +
         "  cancel <task>         cancel a task\n" +
@@ -34,8 +34,8 @@ fn usage() -> str {
         "                        in the last N hours (default 24)\n" +
         "  events [--since <id>] [--once]\n" +
         "                        follow the events that need the boss, one line each\n" +
-        "  set <name> <value>    change a setting (max-workers, fallback-models)\n" +
-        "  get <name>            show a setting\n" +
+        "  set <name> <value>    change a setting (max-workers, fallback-models, route.<name>)\n" +
+        "  get <name>            show a setting; get routes shows every route\n" +
         "  mcp                   the boss's tools over MCP (stdin and stdout)\n" +
         "  help                  this text\n" +
         "  version               print the version";

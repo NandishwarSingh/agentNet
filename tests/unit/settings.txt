@@ -4,3 +4,16 @@ set 2: ok true, max-workers 2
 get max-workers: 2
 after abc: max-workers 4
 after 0: max-workers 4
+route review: no route called review; make one with agentNet set route.review "<model> [effort] [@worker]"
+route review: model [minimax/minimax-m4] effort [high] worker []
+route hard: model [] effort [] worker [c1]
+route small: model [deepseek/deepseek-v4.1-flash] effort [low] worker [w2]
+route gone: no route called gone; there's hard = @c1, review = minimax/minimax-m4 high, small =   deepseek/deepseek-v4.1-flash   low @w2 
+routes: hard = @c1; review = minimax/minimax-m4 high; small =   deepseek/deepseek-v4.1-flash   low @w2 
+route "" refused: true
+route "a b c" refused: true
+route "a @w1 @w2" refused: true
+route "@" refused: true
+route "--model x" refused: true
+route "a;b" refused: true
+route "a high\n@w1" refused: true

@@ -44,3 +44,76 @@ fn fallback_models(db: Db) -> list str {
     for (i in 0..len(parts)) { if (str_trim(parts[i]) != "") { push(out, str_trim(parts[i])); } }
     return out;
 }
+
+// A route names what a kind of task runs on, so the boss can say "review"
+// instead of a model: `agentNet set route.review "minimax/minimax-m4 high"`.
+// Any part can be left out. Without a worker, any free one takes the task.
+struct Route {
+    model: str,
+    effort: str,
+    worker: str,
+}
+
+fn route_prefix() -> str { return "route."; }
+
+fn route_word_ok(s: str, extra: str) -> bool {
+    if (len(s) == 0 || s[0] == '-') { return false; }
+    for (i in 0..len(s)) {
+        let c = s[i];
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!word && str_find(extra, substr(s, i, i + 1)) < 0) { return false; }
+    }
+    return true;
+}
+
+// "<model> [effort] [@worker]" or "@worker [model] [effort]".
+fn route_parse(value: str) -> (Route, error) {
+    let mut r = Route { model: "", effort: "", worker: "" };
+    let bad = fail("a route is \"<model> [effort] [@worker]\", like \"minimax/minimax-m4 high\" or \"@c1\"");
+    let (parts, e) = str_split(value, " ");
+    if (e != ok) { return r, bad; }
+    for (i in 0..len(parts)) {
+        let p = str_trim(parts[i]);
+        if (p == "") { continue; }
+        if (p[0] == '@') {
+            if (r.worker != "" || !route_word_ok(substr(p, 1, len(p)), "")) { return r, bad; }
+            r.worker = substr(p, 1, len(p));
+        } else if (r.model == "") {
+            if (!route_word_ok(p, "/:[]")) { return r, bad; }
+            r.model = p;
+        } else if (r.effort == "") {
+            if (!route_word_ok(p, "")) { return r, bad; }
+            r.effort = p;
+        } else {
+            return r, bad;
+        }
+    }
+    if (r.model == "" && r.worker == "") { return r, bad; }
+    return r, ok;
+}
+
+// Every route, as "name = value", in order of name.
+fn route_lines(db: Db) -> list str {
+    let mut out = list str;
+    let (st, pe) = db_prepare(db, "SELECT substr(name, 7), value FROM settings WHERE name LIKE 'route.%' AND value != '' ORDER BY name");
+    if (pe != ok) { return out; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, column_text(st, 0) + " = " + column_text(st, 1));
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn route_get(db: Db, name: str) -> (Route, error) {
+    let value = setting_get(db, route_prefix() + name, "");
+    if (value != "") {
+        let (r, e) = route_parse(value);
+        return r, e;
+    }
+    let none = Route { model: "", effort: "", worker: "" };
+    let all = route_lines(db);
+    if (len(all) == 0) { return none, fail("no route called " + name + "; make one with agentNet set route." + name + " \"<model> [effort] [@worker]\""); }
+    return none, fail("no route called " + name + "; there's " + str_join(all, ", "));
+}

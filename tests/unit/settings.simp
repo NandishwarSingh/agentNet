@@ -6,6 +6,13 @@ import "../../src/paths.simp";
 import "../../.toolchain/simple/lib/sqlite.simp";
 import "../../.toolchain/simple/lib/bytes.simp";
 import "../../.toolchain/simple/lib/fs.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn show_route(db: Db, name: str) {
+    let (r, e) = route_get(db, name);
+    if (e != ok) { print("route " + name + ": " + e.msg); return; }
+    print("route " + name + ": model [" + r.model + "] effort [" + r.effort + "] worker [" + r.worker + "]");
+}
 
 fn main() -> int {
     let (tmp, te) = make_temp_dir("agentnet-settings-");
@@ -23,6 +30,29 @@ fn main() -> int {
     print("after abc: max-workers " + str(max_workers(db)));
     let _e0 = setting_set(db, "max-workers", "0");
     print("after 0: max-workers " + str(max_workers(db)));
+
+    show_route(db, "review");
+    let _r1 = setting_set(db, "route.review", "minimax/minimax-m4 high");
+    let _r2 = setting_set(db, "route.hard", "@c1");
+    let _r3 = setting_set(db, "route.small", "  deepseek/deepseek-v4.1-flash   low @w2 ");
+    let _r4 = setting_set(db, "route.gone", "");
+    show_route(db, "review");
+    show_route(db, "hard");
+    show_route(db, "small");
+    show_route(db, "gone");
+    print("routes: " + str_join(route_lines(db), "; "));
+    let mut bad = list str;
+    push(bad, "");
+    push(bad, "a b c");
+    push(bad, "a @w1 @w2");
+    push(bad, "@");
+    push(bad, "--model x");
+    push(bad, "a;b");
+    push(bad, "a high\n@w1");
+    for (i in 0..len(bad)) {
+        let (_r, e) = route_parse(bad[i]);
+        print("route \"" + str_replace(bad[i], "\n", "\\n") + "\" refused: " + str(e != ok));
+    }
     let _c = db_close(db);
     let _r = remove_tree(tmp);
     return 0;

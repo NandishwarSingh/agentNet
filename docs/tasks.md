@@ -72,6 +72,11 @@ Claude Code:
 claude -p --output-format stream-json --verbose --max-turns 100 --dangerously-skip-permissions --strict-mcp-config --setting-sources project [--model M] [--effort E] [--resume SESSION] -- "<prompt>"
 ```
 
+A route (`--route review`) is looked up when the task is queued and fills in
+the worker, model and effort the task didn't name, so changing a route later
+doesn't change tasks that are already queued. One that would send a Claude
+model to a Command Code worker, or the other way round, is refused.
+
 The model and effort are the task's if it has them, otherwise the worker's,
 otherwise the program's default. On a Claude Code worker `--model` takes
 Claude's names: `opus`, `sonnet`, `haiku`, or a full model id. The

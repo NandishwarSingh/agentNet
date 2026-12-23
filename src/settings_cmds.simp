@@ -1,12 +1,17 @@
 // The settings commands: get and set.
 
 import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
 import "cli.simp";
 import "workers.simp";
 import "settings.simp";
 
 fn setting_known(name: str) -> bool {
-    return name == "max-workers" || name == "fallback-models";
+    return name == "max-workers" || name == "fallback-models" || route_setting(name);
+}
+
+fn route_setting(name: str) -> bool {
+    return str_starts_with(name, route_prefix()) && route_word_ok(substr(name, len(route_prefix()), len(name)), "");
 }
 
 // Model names separated by commas, or nothing.
@@ -30,7 +35,8 @@ fn whole_number_ok(value: str) -> bool {
 fn cmd_set(args: list str) -> int {
     if (len(args) != 2) { return usage_error("set <name> <value>"); }
     let name = args[0];
-    let value = args[1];
+    let mut value = args[1];
+    if (route_setting(name)) { value = str_trim(value); }
     if (!setting_known(name)) {
         eprint("agentNet set: unknown setting: " + name);
         return 2;
@@ -43,6 +49,10 @@ fn cmd_set(args: list str) -> int {
         eprint("agentNet set: " + name + " must be model names separated by commas");
         return 2;
     }
+    if (route_setting(name) && value != "") {
+        let (_r, re) = route_parse(value);
+        if (re != ok) { eprint("agentNet set: " + re.msg); return 2; }
+    }
     let (db, _dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet set: " + oe.msg); return 1; }
     let se = setting_set(db, name, value);
@@ -52,16 +62,23 @@ fn cmd_set(args: list str) -> int {
     return 0;
 }
 
-// agentNet get <name>
+// agentNet get <name>; "routes" shows every route
 fn cmd_get(args: list str) -> int {
     if (len(args) != 1) { return usage_error("get <name>"); }
     let name = args[0];
-    if (!setting_known(name)) {
+    if (name != "routes" && !setting_known(name)) {
         eprint("agentNet get: unknown setting: " + name);
         return 2;
     }
     let (db, _dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet get: " + oe.msg); return 1; }
+    if (name == "routes") {
+        let lines = route_lines(db);
+        let _d = db_close(db);
+        for (i in 0..len(lines)) { print(lines[i]); }
+        if (len(lines) == 0) { print("no routes"); }
+        return 0;
+    }
     let mut value = setting_get(db, name, "");
     if (name == "max-workers") { value = str(max_workers(db)); }
     let _c = db_close(db);

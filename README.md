@@ -135,6 +135,24 @@ in `fallback-models`, and then with the worker's own:
 agentNet set fallback-models "qwen/qwen4-max, deepseek/deepseek-v4.1-flash"
 ```
 
+Different work suits different models. A route gives a kind of task a name, and
+the name picks the model, the effort and, after an `@`, the worker. You choose
+the names:
+
+```sh
+agentNet set route.small "deepseek/deepseek-v4.1-flash low"
+agentNet set route.review "minimax/minimax-m4 high"
+agentNet set route.hard "@c1"
+agentNet task "Review src/queue.c for races" --repo . --route review
+```
+
+A route without a worker goes to any free Command Code worker, so two reviews
+can run at once instead of waiting for the one worker that has the right model.
+`--worker`, `--model` and `--effort` on the task win over the route.
+`agentNet get routes` lists them, and setting one to `""` removes it. Limits
+belong to an account, not a model: a worker that has used up its plan stays
+paused whatever the route says.
+
 ## Start it
 
 Start it from the repository you want to work on, since the boss works in
@@ -318,7 +336,7 @@ run <name> "<prompt>" [--max-turns N] [--timeout S]
                       run one prompt on a worker now and show the result
 exec <name> [--] <command> [args...]
                       run a command in a worker's sandbox
-task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>] [--model <m>] [--effort <e>]
+task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
                       queue a task
 tasks [--state <state>]  the tasks and where each stands
 cancel <task>         cancel a task
@@ -330,8 +348,8 @@ stats [--hours N]     tokens, turns, time and retries per task and worker
                       in the last N hours (default 24)
 events [--since <id>] [--once]
                       follow the events that need the boss, one line each
-set <name> <value>    change a setting (max-workers, fallback-models)
-get <name>            show a setting
+set <name> <value>    change a setting (max-workers, fallback-models, route.<name>)
+get <name>            show a setting; get routes shows every route
 mcp                   the boss's tools over MCP (stdin and stdout)
 help                  this text
 version               print the version

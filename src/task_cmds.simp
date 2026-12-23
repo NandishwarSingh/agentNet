@@ -7,6 +7,8 @@ import "../.toolchain/simple/lib/fs.simp";
 import "cli.simp";
 import "tasks.simp";
 import "workers.simp";
+import "settings.simp";
+import "claude.simp";
 
 // The full commit id `rev` names in the git repo at `repo`.
 fn git_commit(repo: str, rev: str) -> (str, error) {
@@ -29,19 +31,21 @@ fn one_line(s: str, max: int) -> str {
     return out;
 }
 
-// agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--worker <name>] [--model <m>] [--effort <e>]
+// agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
 fn cmd_task(args: list str) -> int {
     let mut t = task_none();
     let mut repo = "";
     let mut base = "HEAD";
+    let mut route = "";
     let mut i = 0;
     while (i < len(args)) {
         let a = args[i];
-        if (a == "--repo" || a == "--base" || a == "--test" || a == "--worker" || a == "--model" || a == "--effort") {
+        if (a == "--repo" || a == "--base" || a == "--test" || a == "--route" || a == "--worker" || a == "--model" || a == "--effort") {
             if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
             if (a == "--repo") { repo = args[i + 1]; }
             if (a == "--base") { base = args[i + 1]; }
             if (a == "--test") { t.test_cmd = args[i + 1]; }
+            if (a == "--route") { route = args[i + 1]; }
             if (a == "--worker") { t.want_worker = args[i + 1]; }
             if (a == "--model") { t.model = args[i + 1]; }
             if (a == "--effort") { t.effort = args[i + 1]; }
@@ -59,7 +63,7 @@ fn cmd_task(args: list str) -> int {
     if (repo == "") { return usage_error("task: which repo? --repo <path>"); }
     let (db, _dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet task: " + oe.msg); return 1; }
-    let (id, msg, qe) = queue_task(db, t.instructions, repo, base, t.test_cmd, t.want_worker, t.model, t.effort);
+    let (id, msg, qe) = queue_task(db, t.instructions, repo, base, t.test_cmd, route, t.want_worker, t.model, t.effort);
     let _c = db_close(db);
     if (qe != ok) { eprint("agentNet task: " + qe.msg); return 1; }
     let _i = id;
@@ -68,9 +72,10 @@ fn cmd_task(args: list str) -> int {
 }
 
 // Queue a task: the repo must be a git repo, `base` (HEAD if "") is
-// resolved to a full commit id, and a named worker must exist. Returns the
-// id and a one-line description.
-fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str, worker: str, model: str, effort: str) -> (int, str, error) {
+// resolved to a full commit id, and a named worker must exist. A route fills
+// in the worker, model and effort the caller left empty. Returns the id and a
+// one-line description.
+fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str, route: str, worker_in: str, model_in: str, effort_in: str) -> (int, str, error) {
     if (len(str_trim(instructions)) == 0) { return 0, "", fail("the task has no instructions"); }
     let mut base = base_in;
     if (base == "") { base = "HEAD"; }
@@ -78,9 +83,33 @@ fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str,
     if (re != ok || !is_dir(real + "/.git")) { return 0, "", fail(repo + " isn't a git repository"); }
     let (sha, ge) = git_commit(real, base);
     if (ge != ok) { return 0, "", ge; }
+    let mut worker = worker_in;
+    let mut model = model_in;
+    let mut effort = effort_in;
+    let mut r = Route { model: "", effort: "", worker: "" };
+    if (route != "") {
+        let (found_route, re2) = route_get(db, route);
+        if (re2 != ok) { return 0, "", re2; }
+        r = found_route;
+        if (worker == "") { worker = r.worker; }
+        if (model == "") { model = r.model; }
+        if (effort == "") { effort = r.effort; }
+    }
     if (worker != "") {
-        let (_w, found, we) = worker_get(db, worker);
-        if (we != ok || !found) { return 0, "", fail("no worker called " + worker); }
+        let (w, found, we) = worker_get(db, worker);
+        if (we != ok || !found) {
+            if (worker == r.worker && worker_in == "") { return 0, "", fail("the route " + route + " names the worker " + worker + ", and there's none called that"); }
+            return 0, "", fail("no worker called " + worker);
+        }
+        if (worker != r.worker && r.model != "" && model_in == "") {
+            // Command Code and Claude Code name their models differently
+            let mut route_kind = kind_command_code();
+            if (r.worker != "") {
+                let (rw, rfound, _rge) = worker_get(db, r.worker);
+                if (rfound) { route_kind = rw.kind; }
+            }
+            if (w.kind != route_kind) { return 0, "", fail("the route " + route + " is for " + kind_name(route_kind) + ", and " + worker + " runs " + kind_name(w.kind)); }
+        }
     }
     let mut t = task_none();
     t.instructions = instructions;
@@ -94,6 +123,10 @@ fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str,
     if (ce != ok) { return 0, "", ce; }
     let mut who = "any worker";
     if (worker != "") { who = worker; }
+    if (route != "") {
+        let on = str_trim(model + " " + effort);
+        if (on == "") { who = who + " (" + route + ")"; } else { who = who + " (" + route + ": " + on + ")"; }
+    }
     return id, "queued task " + str(id) + " for " + who + ": " + real + " at " + substr(sha, 0, 12), ok;
 }
 

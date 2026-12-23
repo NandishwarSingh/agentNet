@@ -13,6 +13,7 @@ import "../.toolchain/simple/lib/time.simp";
 import "cli.simp";
 import "tasks.simp";
 import "workers.simp";
+import "settings.simp";
 import "claude.simp";
 import "task_cmds.simp";
 import "sandbox.simp";
@@ -53,7 +54,7 @@ fn prop(name: str, kind: str, desc: str) -> str {
 
 fn mcp_tools_list() -> list McpTool {
     let mut t = list McpTool;
-    push(t, mcp_tool("worker_list", "List the workers: name, state (ready, needs-login), model, test ports and sandbox.", schema("", "")));
+    push(t, mcp_tool("worker_list", "List the workers: name, state (ready, needs-login), model, test ports and sandbox. Then the routes: what each kind of task runs on.", schema("", "")));
     push(t, mcp_tool("worker_add", "Add a worker: Command Code, or Claude Code with kind claude. With sandbox, adopt an existing sandbox folder that already has a Command Code login; without it, make a new sandbox, which needs the owner to log it in before it gets tasks.",
         schema(prop("name", "string", "worker name: letters, digits, dot, dash, underscore") + "," +
             prop("sandbox", "string", "path of an existing sandbox to adopt") + "," +
@@ -67,6 +68,7 @@ fn mcp_tools_list() -> list McpTool {
             prop("repo", "string", "path of a git repository on this Mac") + "," +
             prop("base", "string", "commit, branch or tag to start from; HEAD if left out") + "," +
             prop("test", "string", "command run at the repo root to check the work, e.g. make test") + "," +
+            prop("route", "string", "the kind of task, one of the routes worker_list shows: it picks the model, the effort and maybe the worker, unless given here") + "," +
             prop("worker", "string", "a specific worker; any free Command Code worker if left out (a claude worker only gets the tasks that name it)") + "," +
             prop("model", "string", "model for this task, overriding the worker's; a claude worker takes opus, sonnet, haiku or a full model id") + "," +
             prop("effort", "string", "reasoning effort for this task, overriding the worker's"), "\"instructions\",\"repo\"")));
@@ -152,7 +154,8 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
     if (tool == "worker_list") {
         let (ws, le) = worker_list(db);
         if (le != ok) { return le.msg, true; }
-        if (len(ws) == 0) { return "no workers", false; }
+        let routes = route_lines(db);
+        if (len(ws) == 0 && len(routes) == 0) { return "no workers", false; }
         let mut lines = list str;
         for (i in 0..len(ws)) {
             let w = ws[i];
@@ -160,6 +163,7 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             if (w.effort != "") { model = model + " (" + w.effort + ")"; }
             push(lines, w.name + ": " + w.state + ", " + model + ", test ports " + str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1) + ", sandbox " + w.sandbox);
         }
+        for (i in 0..len(routes)) { push(lines, "route " + routes[i]); }
         return str_join(lines, "\n"), false;
     }
     if (tool == "worker_add") {
@@ -187,10 +191,11 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         if (!hi || !hr) { return "task_create needs instructions and repo", true; }
         let (base, _hb) = a_str(call.args, "base");
         let (test, _ht) = a_str(call.args, "test");
+        let (route, _hr) = a_str(call.args, "route");
         let (worker, _hw) = a_str(call.args, "worker");
         let (model, _hm) = a_str(call.args, "model");
         let (effort, _he) = a_str(call.args, "effort");
-        let (_id, msg, qe) = queue_task(db, ins, repo, base, test, worker, model, effort);
+        let (_id, msg, qe) = queue_task(db, ins, repo, base, test, route, worker, model, effort);
         if (qe != ok) { return qe.msg, true; }
         return msg, false;
     }

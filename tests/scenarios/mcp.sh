@@ -46,7 +46,7 @@ check("task_create queues a task", e is False and t.startswith("queued task 1 fo
 e, t = tool("task_create", instructions="x", repo="/no/such/repo"); check("a missing repo is an error", e is True and "isn't a git repository" in t, t)
 e, t = tool("task_create", instructions="x", repo=repo, worker="ghost"); check("an unknown worker is an error", e is True and "no worker called ghost" in t, t)
 e, t = tool("task_create", instructions="x", repo=repo, test_command="make test")
-check("an argument the tool doesn't take is refused, naming what it takes", e is True and "doesn't take test_command" in t and "test, worker" in t, t)
+check("an argument the tool doesn't take is refused, naming what it takes", e is True and "doesn't take test_command" in t and "test, route, worker" in t, t)
 e, t = tool("task_list"); check("and nothing was queued", t.count("queued") == 1, t)
 e, t = tool("task_create", instructions="second", repo=repo, model="m1", effort="low")
 e, t = tool("task_list"); check("task_list shows both", t.count("queued") == 2 and t.startswith("1 queued"), t)
