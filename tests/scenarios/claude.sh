@@ -53,6 +53,10 @@ args=$(tr '\n' ' ' < "$c/claude-args")
 miss=""; for a in "--output-format stream-json" "--strict-mcp-config" "--setting-sources project" "--dangerously-skip-permissions" "--model opus" "--effort xhigh"; do case "$args" in *"$a"*) ;; *) miss="$miss [$a]" ;; esac; done
 [ -z "$miss" ] && ok "it runs with its model and effort, without the repo's MCP servers or its home's settings" || no "missing:$miss"
 real=$(cd "$c" && pwd -P); miss=""
+for f in "" /agentnet /agentnet/tasks /agentnet/tasks/1; do for n in CLAUDE.md CLAUDE.local.md ".claude/**"; do case "$args" in *"\"$real$f/$n\""*) ;; *) miss="$miss [$f/$n]" ;; esac; done; done
+case "$args" in *"/tasks/1/repo/"*) miss="$miss [the repo's own are left out too]" ;; esac
+[ -z "$miss" ] && ok "instructions an earlier task left above the repo aren't read, the repo's own are" || no "missing:$miss"
+miss=""
 for v in "ENABLE_CLAUDEAI_MCP_SERVERS=false" "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" "DISABLE_AUTOUPDATER=1" "CLAUDE_CODE_TMPDIR=$real/.tmp" "HOME=$real"; do grep -qxF "$v" "$c/claude-env" || miss="$miss [$v]"; done
 [ -z "$miss" ] && ok "the account's connectors, memory and updates are off" || no "missing:$miss"
 grep -q "AGENTNET_HOME\|$tmp/mine" "$c/claude-env" && no "something of the user's environment got in" || ok "nothing of the user's environment gets in"
@@ -98,8 +102,14 @@ db "UPDATE workers SET state = 'ready', paused_until = 0 WHERE name = 'c1'"
 "$bin" rm w1 > /dev/null
 "$bin" task "fake:good last" --repo "$repo" > /dev/null    # 10
 wait_for 20 '[ "$(state 10)" = done ]' && [ "$(by 10)" = c1 ] && ok "with no other kind of worker it takes any task" || no "task 10 $(state 10)"
-"$bin" task "fake:hang" --repo "$repo" > /dev/null    # 11
-wait_for 10 '[ "$(state 11)" = running ]'; sleep 1
+"$bin" add c2 --kind claude --no-login > /dev/null
+db "UPDATE workers SET state = 'paused', paused_until = $(( ($(date +%s) + 86400) * 1000 )) WHERE name = 'c1'"
+mkdir -p "$AGENTNET_HOME/boxes/c2/claude-fixtures" && cp tests/fixtures/claude/*.ndjson "$AGENTNET_HOME/boxes/c2/claude-fixtures/"
+"$bin" login c2 > /dev/null 2>&1
+"$bin" task "fake:good" --repo "$repo" --worker c1 > /dev/null    # 11
+wait_for 20 '[ "$(state 11)" = done ]' && [ "$(by 11)" = c2 ] && ok "with only Claude Code workers, a task for a paused one goes to another" || no "task 11 $(state 11) by $(by 11)"
+"$bin" task "fake:hang" --repo "$repo" > /dev/null    # 12
+wait_for 10 '[ "$(state 12)" = running ]'; sleep 1
 "$bin" down > /dev/null
 pgrep -f "$tmp/tools/claude" > /dev/null && no "down left claude running" || ok "down stops its run"
 exit $fail

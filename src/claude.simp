@@ -141,13 +141,33 @@ fn logged_in(kind: str, out: str, code: int) -> bool {
     if (kind != kind_claude()) { return str_contains(out, "Authentication verified"); }
     let (nodes, root, pe) = json_parse(out);
     if (pe != ok || json_kind(nodes, root) != json_kind_object()) { return false; }
-    return json_flag(nodes, root, "loggedIn");
+    // settings left in the home can name a key of their own, which would
+    // count as logged in here but isn't used by a run
+    return json_flag(nodes, root, "loggedIn") && json_text(nodes, root, "authMethod") == "claude.ai";
 }
 
 // `claude -p` for one prompt. The settings, hooks and memory in the
 // worker's home are left out (--setting-sources): an earlier task could have
 // written them. So are the MCP servers a repo configures.
-fn claude_run_cmd(exe: str, prompt: str, o: RunOpts) -> list str {
+// Claude Code also reads instructions from the folders above the repo. In a
+// worker's home those are writable by the code of every task it has run, so
+// they're excluded here, on the command line, where no task can change it.
+fn claude_settings(home: str, repo: str) -> str {
+    let mut skip = list str;
+    let mut d = repo;
+    while (len(d) > len(home)) {
+        let mut cut = len(d) - 1;
+        while (cut > 0 && d[cut] != '/') { cut = cut - 1; }
+        d = substr(d, 0, cut);
+        if (!str_starts_with(d, home)) { break; }
+        push(skip, json_quote(d + "/CLAUDE.md"));
+        push(skip, json_quote(d + "/CLAUDE.local.md"));
+        push(skip, json_quote(d + "/.claude/**"));
+    }
+    return "{\"claudeMdExcludes\":[" + str_join(skip, ",") + "]}";
+}
+
+fn claude_run_cmd(exe: str, home: str, prompt: str, o: RunOpts) -> list str {
     let mut cmd = list str;
     push(cmd, exe);
     push(cmd, "-p");
@@ -160,6 +180,8 @@ fn claude_run_cmd(exe: str, prompt: str, o: RunOpts) -> list str {
     push(cmd, "--strict-mcp-config");
     push(cmd, "--setting-sources");
     push(cmd, "project");
+    push(cmd, "--settings");
+    push(cmd, claude_settings(home, o.dir));
     if (o.model != "") { push(cmd, "--model"); push(cmd, o.model); }
     if (o.effort != "") { push(cmd, "--effort"); push(cmd, o.effort); }
     if (o.resume != "") { push(cmd, "--resume"); push(cmd, o.resume); }

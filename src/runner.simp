@@ -142,7 +142,7 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
     let (nodes, root, pe) = json_parse(line);
     if (pe != ok || json_kind(nodes, root) != json_kind_object()) { return r; }
     let kind = json_text(nodes, root, "type");
-    if (kind != "event" && (kind != "result" || json_get_key(nodes, root, "session_id") >= 0)) { return claude_take(r, nodes, root, kind); }
+    if (r.program == kind_claude()) { return claude_take(r, nodes, root, kind); }
     if (kind == "event") {
         let ev = json_get_key(nodes, root, "event");
         if (ev >= 0) {
@@ -186,7 +186,7 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
                 r.cur_text = "";
             }
         }
-    } else {
+    } else if (kind == "result") {
         r.session = json_text(nodes, root, "sessionId");
         r.stop_reason = json_text(nodes, root, "stopReason");
         r.final_text = json_text(nodes, root, "finalText");
@@ -256,7 +256,7 @@ fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (Ru
     if (ge != ok) { return h, ge; }
     let mut cmd = list str;
     if (o.kind == kind_claude()) {
-        cmd = claude_run_cmd(prog.exe, prompt, o);
+        cmd = claude_run_cmd(prog.exe, home, prompt, o);
     } else {
         cmd = command_code_run_cmd(prompt, o);
         h.result.cc_version = command_code_version();
@@ -370,7 +370,8 @@ fn run_finish(h_in: RunHandle) -> RunResult {
     r.stderr = str_trim(h.err_text);
     if (timed_out) { r.outcome = "timed-out"; }
     else if (code == 8) { r.outcome = "max-turns"; }
-    else if (code != 0 && r.outcome != "max-turns") { r.outcome = "failed"; }
+    else if (code == 1 && r.program == kind_claude() && r.outcome == "max-turns") {}  // how it ends a run at the cap
+    else if (code != 0) { r.outcome = "failed"; }
     return r;
 }
 

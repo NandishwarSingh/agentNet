@@ -82,13 +82,18 @@ fn main() -> int {
     print("reads, app: " + claude_reads("/a/versions/2.1@x/claude.app/Contents/MacOS/claude"));
     print("reads, file: " + claude_reads("/opt/homebrew/lib/claude-code/claude"));
     print("reads, lookalike: " + claude_reads("/a/Contents/MacOS/claude"));
-    print("logged in: " + str(logged_in("claude", "{\"loggedIn\": true}", 0)) + " " + str(logged_in("claude", "{\"loggedIn\": false}", 1)) + " " +
-        str(logged_in("claude", "{\"loggedIn\": \"true\"}", 0)) + " " + str(logged_in("claude", "loggedIn: true", 0)) + " " + str(logged_in("command-code", "Authentication verified", 0)));
+    print("logged in: " + str(logged_in("claude", "{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}", 0)) + " " + str(logged_in("claude", "{\"loggedIn\": false}", 1)) + " " +
+        str(logged_in("claude", "{\"loggedIn\": true, \"authMethod\": \"api_key_helper\"}", 0)) + " " + str(logged_in("claude", "loggedIn: true", 0)) + " " + str(logged_in("command-code", "Authentication verified", 0)));
     print("models: " + kind_model("claude", "", "default") + ", " + kind_model("claude", "opus", "default") + ", " + kind_model("claude", "claude-opus-5-6", "default") + ", " + kind_model("command-code", "", "default") + ", " + kind_model("command-code", "x/y", "default"));
     let mut o = run_opts();
     o.model = "opus";
     o.effort = "xhigh";
     o.resume = "s1";
-    print("command: " + str_join(claude_run_cmd("/x/claude", "--help me", o), " "));
+    o.dir = "/b/c1/agentnet/tasks/7/repo";
+    print("command: " + str_join(claude_run_cmd("/x/claude", "/b/c1", "--help me", o), " "));
+    print("settings, repo outside the home: " + claude_settings("/b/c1", "/b/other/repo"));
+    print("settings, no repo: " + claude_settings("/b/c1", ""));
+    let bare = parse_lines("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not logged in\"}");
+    print("a result without a session: " + bare.outcome + " [" + bare.error_text + "]");
     return 0;
 }

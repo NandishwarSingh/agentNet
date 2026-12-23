@@ -34,4 +34,7 @@ reads, file: /opt/homebrew/lib/claude-code/claude
 reads, lookalike: /a/Contents/MacOS/claude
 logged in: true false false false true
 models: claude, claude opus, claude-opus-5-6, default, x/y
-command: /x/claude -p --output-format stream-json --verbose --max-turns 100 --dangerously-skip-permissions --strict-mcp-config --setting-sources project --model opus --effort xhigh --resume s1 -- --help me
+command: /x/claude -p --output-format stream-json --verbose --max-turns 100 --dangerously-skip-permissions --strict-mcp-config --setting-sources project --settings {"claudeMdExcludes":["/b/c1/agentnet/tasks/7/CLAUDE.md","/b/c1/agentnet/tasks/7/CLAUDE.local.md","/b/c1/agentnet/tasks/7/.claude/**","/b/c1/agentnet/tasks/CLAUDE.md","/b/c1/agentnet/tasks/CLAUDE.local.md","/b/c1/agentnet/tasks/.claude/**","/b/c1/agentnet/CLAUDE.md","/b/c1/agentnet/CLAUDE.local.md","/b/c1/agentnet/.claude/**","/b/c1/CLAUDE.md","/b/c1/CLAUDE.local.md","/b/c1/.claude/**"]} --model opus --effort xhigh --resume s1 -- --help me
+settings, repo outside the home: {"claudeMdExcludes":[]}
+settings, no repo: {"claudeMdExcludes":[]}
+a result without a session: failed [Not logged in]

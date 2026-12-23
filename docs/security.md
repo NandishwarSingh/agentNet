@@ -72,9 +72,10 @@ Its login is its own, in `.claude/.credentials.json` in the worker's home. The
 macOS keychain, where your own Claude login is, can't be reached from the
 sandbox. The account's claude.ai connectors (Gmail, Drive and so on) are turned
 off for the run, and so are MCP servers from the repo. Settings, hooks, memory
-and instructions left in the worker's home aren't loaded either, so one task
-can't leave Claude instructions there for the next. The repo's own `.claude`
-settings and `CLAUDE.md` are loaded.
+and instructions left in the worker's home aren't loaded either, nor is a
+`CLAUDE.md` in the folders above the repo, so one task can't leave Claude
+instructions there for the next. The repo's own `.claude` settings and
+`CLAUDE.md` are loaded.
 
 ## Workspaces and your repository
 
