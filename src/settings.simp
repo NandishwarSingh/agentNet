@@ -47,7 +47,8 @@ fn fallback_models(db: Db) -> list str {
 
 // A route names what a kind of task runs on, so the boss can say "review"
 // instead of a model: `agentNet set route.review "minimax/minimax-m4 high"`.
-// Any part can be left out. Without a worker, any free one takes the task.
+// Any part can be left out: "@c1 high" is c1 with its own model. Without a
+// worker, any free one takes the task.
 struct Route {
     model: str,
     effort: str,
@@ -66,7 +67,12 @@ fn route_word_ok(s: str, extra: str) -> bool {
     return true;
 }
 
-// "<model> [effort] [@worker]" or "@worker [model] [effort]".
+fn effort_word(s: str) -> bool {
+    return s == "off" || s == "low" || s == "medium" || s == "high" || s == "xhigh" || s == "max";
+}
+
+// Words in any order: "@worker", a model, an effort. A lone word that both
+// programs use for an effort is one, not a model called "high".
 fn route_parse(value: str) -> (Route, error) {
     let mut r = Route { model: "", effort: "", worker: "" };
     let bad = fail("a route is \"<model> [effort] [@worker]\", like \"minimax/minimax-m4 high\" or \"@c1\"");
@@ -78,6 +84,8 @@ fn route_parse(value: str) -> (Route, error) {
         if (p[0] == '@') {
             if (r.worker != "" || !route_word_ok(substr(p, 1, len(p)), "")) { return r, bad; }
             r.worker = substr(p, 1, len(p));
+        } else if (r.effort == "" && effort_word(p)) {
+            r.effort = p;
         } else if (r.model == "") {
             if (!route_word_ok(p, "/:[]")) { return r, bad; }
             r.model = p;
@@ -88,7 +96,7 @@ fn route_parse(value: str) -> (Route, error) {
             return r, bad;
         }
     }
-    if (r.model == "" && r.worker == "") { return r, bad; }
+    if (r.model == "" && r.effort == "" && r.worker == "") { return r, bad; }
     return r, ok;
 }
 

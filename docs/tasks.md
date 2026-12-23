@@ -48,9 +48,7 @@ workers at all, it takes any task. Each idle worker in the `ready` state takes
 the oldest queued task that fits, as long as fewer than `max-workers` tasks
 are running (4 unless you `agentNet set max-workers N`, from 1 to 64). A task
 waiting out a retry delay isn't claimed until the delay is over. Workers that
-are `needs-login`, `paused` or being removed get nothing. When a task meant for
-a Claude worker goes to another worker, its model setting is dropped, since the
-names differ.
+are `needs-login`, `paused` or being removed get nothing.
 
 ## The workspace
 
@@ -74,8 +72,14 @@ claude -p --output-format stream-json --verbose --max-turns 100 --dangerously-sk
 
 A route (`--route review`) is looked up when the task is queued and fills in
 the worker, model and effort the task didn't name, so changing a route later
-doesn't change tasks that are already queued. One that would send a Claude
-model to a Command Code worker, or the other way round, is refused.
+doesn't change tasks that are already queued.
+
+A model is refused when its name shows it's for the other program: `opus`,
+`sonnet` and `haiku` are Claude Code's, and names with a `/` are Command
+Code's. A task remembers which program its model and effort were chosen for.
+When it ends up on the other kind of worker, because its own is paused, gone or
+the last of its kind, it runs on that worker's own model and effort, and the
+service log says so.
 
 The model and effort are the task's if it has them, otherwise the worker's,
 otherwise the program's default. On a Claude Code worker `--model` takes

@@ -97,19 +97,29 @@ wait_for 20 '[ "$(wstate c1)" = paused ]' || no "c1 $(wstate c1)"
 s=$(( $(db "SELECT paused_until FROM workers WHERE name = 'c1'") / 1000 - $(date +%s) )); [ $s -ge 7150 ] && [ $s -le 7202 ] && ok "a plan limit pauses it until the time in Claude Code's event" || no "paused for $s s"
 wait_for 20 '[ "$(state 9)" = done ]' && [ "$(by 9)" = w1 ] && ! grep -qx opus "$w/last-args" && ok "the task goes to the other worker, without a model it doesn't have" || no "task 9 $(state 9) by $(by 9): $(tr '\n' ' ' < "$w/last-args" | tail -c 200)"
 
-# only Claude Code workers left
 db "UPDATE workers SET state = 'ready', paused_until = 0 WHERE name = 'c1'"
+"$bin" task "fake:good" --repo "$repo" --worker c1 --model opus --effort xhigh > /dev/null    # 10
+wait_for 20 '[ "$(state 10)" = done ]'; wait_for 10 '[ -n "$(db "SELECT verify FROM tasks WHERE id = 10")" ]'
+db "UPDATE tasks SET session = '' WHERE id = 10"    # as when its worker is gone
+"$bin" answer 10 "again" > /dev/null
+wait_for 20 '[ "$(state 10)" = done ]' && [ "$(by 10)" = w1 ] && ! grep -qxE 'opus|xhigh' "$w/last-args" && [ -z "$(db "SELECT model || effort FROM tasks WHERE id = 10")" ] && ok "answered, it can go on with the other kind of worker, on that one's own model" || no "task 10 $(state 10) by $(by 10): $(tr '\n' ' ' < "$w/last-args" | tail -c 200)"
+
+# only Claude Code workers left
+db "UPDATE workers SET state = 'paused', paused_until = $(( ($(date +%s) + 1800) * 1000 )) WHERE name = 'w1'"
+"$bin" task "fake:good last" --repo "$repo" --model vendor/big --effort low > /dev/null    # 11
 "$bin" rm w1 > /dev/null
-"$bin" task "fake:good last" --repo "$repo" > /dev/null    # 10
-wait_for 20 '[ "$(state 10)" = done ]' && [ "$(by 10)" = c1 ] && ok "with no other kind of worker it takes any task" || no "task 10 $(state 10)"
+wait_for 20 '[ "$(state 11)" = done ]' && [ "$(by 11)" = c1 ] && ok "with no other kind of worker it takes any task" || no "task 11 $(state 11)"
+grep -qx opus "$c/claude-args" && grep -qx xhigh "$c/claude-args" && ! grep -qxE 'vendor/big|low' "$c/claude-args" && ok "on its own model, not the one meant for Command Code" || no "args: $(tr '\n' ' ' < "$c/claude-args" | tail -c 300)"
+grep -q 'task 11 on c1: its model and effort were chosen for Command Code, so it runs on this worker.s own' "$AGENTNET_HOME/service.log" && ok "and the log says so" || no "log"
 "$bin" add c2 --kind claude --no-login > /dev/null
 db "UPDATE workers SET state = 'paused', paused_until = $(( ($(date +%s) + 86400) * 1000 )) WHERE name = 'c1'"
 mkdir -p "$AGENTNET_HOME/boxes/c2/claude-fixtures" && cp tests/fixtures/claude/*.ndjson "$AGENTNET_HOME/boxes/c2/claude-fixtures/"
 "$bin" login c2 > /dev/null 2>&1
-"$bin" task "fake:good" --repo "$repo" --worker c1 > /dev/null    # 11
-wait_for 20 '[ "$(state 11)" = done ]' && [ "$(by 11)" = c2 ] && ok "with only Claude Code workers, a task for a paused one goes to another" || no "task 11 $(state 11) by $(by 11)"
-"$bin" task "fake:hang" --repo "$repo" > /dev/null    # 12
-wait_for 10 '[ "$(state 12)" = running ]'; sleep 1
+"$bin" task "fake:good" --repo "$repo" --worker c1 --model haiku > /dev/null    # 12
+wait_for 20 '[ "$(state 12)" = done ]' && [ "$(by 12)" = c2 ] && ok "with only Claude Code workers, a task for a paused one goes to another" || no "task 12 $(state 12) by $(by 12)"
+grep -qx haiku "$AGENTNET_HOME/boxes/c2/claude-args" && ok "and keeps its model" || no "args: $(tr '\n' ' ' < "$AGENTNET_HOME/boxes/c2/claude-args" | tail -c 300)"
+"$bin" task "fake:hang" --repo "$repo" > /dev/null    # 13
+wait_for 10 '[ "$(state 13)" = running ]'; sleep 1
 "$bin" down > /dev/null
 pgrep -f "$tmp/tools/claude" > /dev/null && no "down left claude running" || ok "down stops its run"
 exit $fail

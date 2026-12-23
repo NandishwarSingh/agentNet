@@ -136,8 +136,8 @@ agentNet set fallback-models "qwen/qwen4-max, deepseek/deepseek-v4.1-flash"
 ```
 
 Different work suits different models. A route gives a kind of task a name, and
-the name picks the model, the effort and, after an `@`, the worker. You choose
-the names:
+the name picks the model, the effort and, after an `@`, the worker. Any of them
+can be left out, and you choose the names:
 
 ```sh
 agentNet set route.small "deepseek/deepseek-v4.1-flash low"

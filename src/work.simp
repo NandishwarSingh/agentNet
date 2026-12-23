@@ -196,8 +196,26 @@ fn work_start(db: Db, dir: str, w: Worker, t: Task) -> (Active, bool) {
     return a, true;
 }
 
-fn begin_run(db: Db, dir: str, a_in: Active, prompt: str, resume: str) -> (Active, bool) {
+// A model and effort chosen for one program mean nothing to the other. A task
+// that ended up on the other kind of worker, because its own is paused or
+// gone, runs on that worker's.
+fn fit_to_worker(db: Db, dir: str, a_in: Active) -> Active {
     let mut a = a_in;
+    if (a.t.made_for == "" || a.t.made_for == a.w.kind) { return a; }
+    log_task(dir, a, "its model and effort were chosen for " + kind_name(a.t.made_for) + ", so it runs on this worker's own");
+    a.t.model = "";
+    a.t.effort = "";
+    a.t.made_for = "";
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET model = '', effort = '', made_for = '' WHERE id = ?");
+    if (pe != ok) { return a; }
+    let _b = bind_int(st, 1, a.task_id);
+    let (_rc, _se) = step(st);
+    let _f = finalize(st);
+    return a;
+}
+
+fn begin_run(db: Db, dir: str, a_in: Active, prompt: str, resume: str) -> (Active, bool) {
+    let mut a = fit_to_worker(db, dir, a_in);
     let mut o = run_opts();
     o.kind = a.w.kind;
     o.model = a.w.model;
@@ -356,10 +374,11 @@ fn switch_model(db: Db, a: Active) -> (str, bool) {
     push(options, a.w.model);
     let (next, found) = next_model(options, refused_models(db, a.task_id));
     if (!found) { return "", false; }
-    let (st, pe) = db_prepare(db, "UPDATE tasks SET model = ? WHERE id = ?");
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET model = ?, made_for = ? WHERE id = ?");
     if (pe != ok) { return "", false; }
     let _1 = bind_text(st, 1, next);
-    let _2 = bind_int(st, 2, a.task_id);
+    let _2 = bind_text(st, 2, a.w.kind);
+    let _3 = bind_int(st, 3, a.task_id);
     let (_rc, se) = step(st);
     let _f = finalize(st);
     return next, se == ok;

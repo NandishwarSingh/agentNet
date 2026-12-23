@@ -155,8 +155,8 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let (ws, le) = worker_list(db);
         if (le != ok) { return le.msg, true; }
         let routes = route_lines(db);
-        if (len(ws) == 0 && len(routes) == 0) { return "no workers", false; }
         let mut lines = list str;
+        if (len(ws) == 0) { push(lines, "no workers"); }
         for (i in 0..len(ws)) {
             let w = ws[i];
             let mut model = kind_model(w.kind, w.model, "default model");

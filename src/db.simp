@@ -132,6 +132,13 @@ fn migrations() -> list Migration {
         name: "20261223190000_worker_kind",
         sql: "ALTER TABLE workers ADD COLUMN kind TEXT NOT NULL DEFAULT 'command-code';",
     });
+    // the kind of worker a task's model and effort were chosen for
+    push(out, Migration {
+        name: "20261223231500_task_made_for",
+        sql: "ALTER TABLE tasks ADD COLUMN made_for TEXT NOT NULL DEFAULT '';" +
+            "UPDATE tasks SET made_for = COALESCE((SELECT kind FROM workers WHERE name = CASE WHEN want_worker != '' THEN want_worker ELSE worker END), 'command-code') " +
+            "WHERE model != '' OR effort != '';",
+    });
     return out;
 }
 

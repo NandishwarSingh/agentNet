@@ -44,16 +44,32 @@ is "a route can name the worker" "c1|opus|xhigh" --route hard
 "$bin" set route.mine "" > /dev/null
 is "what the task says itself wins" "w1|vendor/tiny|max" --route small --worker w1 --effort max
 is "without a route nothing changes" "w1||" --worker w1
-refused "a Claude model isn't sent to a Command Code worker" 'route hard is for Claude Code, and w1 runs Command Code' --route hard --worker w1
-refused "nor the other way round" 'route review is for Command Code, and c1 runs Claude Code' --route review --worker c1
+refused "a Claude model isn't sent to a Command Code worker" 'opus is a Claude Code model, and w1 runs Command Code' --route hard --worker w1
+refused "nor the other way round" 'vendor/big is a Command Code model, and c1 runs Claude Code' --route review --worker c1
+refused "nor without a route" 'vendor/big is a Command Code model, and c1 runs Claude Code' --model vendor/big --worker c1
+refused "nor to any worker" 'opus is a Claude Code model, and a task for any worker goes to Command Code' --model opus
 is "unless the task names a model" "c1|sonnet|high" --route review --worker c1 --model sonnet
 refused "an unknown route lists the real ones" 'no route called reviews; there.s hard = @c1 opus xhigh, review = ' --route reviews
 db "DELETE FROM workers WHERE name = 'w2'"
 refused "a route to a worker that's gone says so" 'the route small names the worker w2' --route small
 
+"$bin" set route.bad "@c1 vendor/big" > "$tmp/out" 2>&1; [ $? = 2 ] && grep -q 'vendor/big is a Command Code model, and c1 runs Claude Code' "$tmp/out" && [ "$("$bin" get route.bad)" = "route.bad = " ] && ok "a route with a mismatched worker and model isn't kept" || no "set route.bad: $(cat "$tmp/out")"
+"$bin" set route.deep "@c1 high" > /dev/null
+is "a route can be a worker and an effort, with its own model" "c1||high" --route deep
+db "INSERT INTO workers (name, sandbox, created_at, updated_at, port_lo, kind) VALUES ('c2', '$tmp/c2', 1, 1, 47860, 'claude')"
+db "DELETE FROM workers WHERE name = 'c1'"
+refused "with the route's worker gone, its Claude model still isn't for Command Code" 'opus is a Claude Code model, and w1 runs' --route hard --worker w1
+is "but it is for another Claude worker" "c2|opus|xhigh" --route hard --worker c2
+db "DELETE FROM workers WHERE kind = 'command-code'"
+refused "with only Claude workers left, a Command Code route has nowhere to go" 'vendor/big is a Command Code model, and a task for any worker goes to Claude Code' --route review
+is "and a Claude model can go to any worker" "|opus|xhigh" --model opus --effort xhigh
+
+db "INSERT INTO workers (name, sandbox, created_at, updated_at, port_lo, kind) VALUES ('w1', '$tmp/w1', 1, 1, 47800, 'command-code')"
 call() { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' \
     '{"jsonrpc":"2.0","method":"notifications/initialized"}' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" | "$bin" mcp 2>/dev/null | tail -1; }
 call worker_list '{}' | grep -q 'route review = vendor/big high' && ok "the boss's worker_list shows the routes" || no "worker_list: $(call worker_list '{}')"
 call task_create "{\"instructions\":\"x\",\"repo\":\"$tmp/repo\",\"route\":\"review\"}" > /dev/null
 [ "$(last)" = "|vendor/big|high" ] && ok "and task_create takes one" || no "task_create: $(last)"
+db "DELETE FROM workers"
+call worker_list '{}' | grep -q '"text":"no workers.nroute ' && ok "with no workers it says so before the routes" || no "worker_list: $(call worker_list '{}')"
 exit $fail

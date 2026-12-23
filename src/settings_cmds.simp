@@ -5,6 +5,7 @@ import "../.toolchain/simple/lib/strings.simp";
 import "cli.simp";
 import "workers.simp";
 import "settings.simp";
+import "claude.simp";
 
 fn setting_known(name: str) -> bool {
     return name == "max-workers" || name == "fallback-models" || route_setting(name);
@@ -49,12 +50,23 @@ fn cmd_set(args: list str) -> int {
         eprint("agentNet set: " + name + " must be model names separated by commas");
         return 2;
     }
+    let mut r = Route { model: "", effort: "", worker: "" };
     if (route_setting(name) && value != "") {
-        let (_r, re) = route_parse(value);
+        let (parsed, re) = route_parse(value);
         if (re != ok) { eprint("agentNet set: " + re.msg); return 2; }
+        r = parsed;
     }
     let (db, _dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet set: " + oe.msg); return 1; }
+    if (r.worker != "") {
+        let (w, found, _we) = worker_get(db, r.worker);
+        let only = model_only_for(r.model);
+        if (found && only != "" && only != w.kind) {
+            let _d = db_close(db);
+            eprint("agentNet set: " + r.model + " is a " + kind_name(only) + " model, and " + w.name + " runs " + kind_name(w.kind));
+            return 2;
+        }
+    }
     let se = setting_set(db, name, value);
     let _c = db_close(db);
     if (se != ok) { eprint("agentNet set: " + se.msg); return 1; }

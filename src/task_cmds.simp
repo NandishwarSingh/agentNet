@@ -71,6 +71,15 @@ fn cmd_task(args: list str) -> int {
     return 0;
 }
 
+// The kind of worker that takes a task for any worker (task_claim): Command
+// Code, unless there are only Claude Code ones.
+fn kind_for_any(db: Db) -> str {
+    let (ws, _le) = worker_list(db);
+    for (i in 0..len(ws)) { if (ws[i].kind != kind_claude()) { return kind_command_code(); } }
+    if (len(ws) == 0) { return kind_command_code(); }
+    return kind_claude();
+}
+
 // Queue a task: the repo must be a git repo, `base` (HEAD if "") is
 // resolved to a full commit id, and a named worker must exist. A route fills
 // in the worker, model and effort the caller left empty. Returns the id and a
@@ -86,30 +95,26 @@ fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str,
     let mut worker = worker_in;
     let mut model = model_in;
     let mut effort = effort_in;
-    let mut r = Route { model: "", effort: "", worker: "" };
+    let mut from_route = false;
     if (route != "") {
-        let (found_route, re2) = route_get(db, route);
-        if (re2 != ok) { return 0, "", re2; }
-        r = found_route;
-        if (worker == "") { worker = r.worker; }
+        let (r, le) = route_get(db, route);
+        if (le != ok) { return 0, "", le; }
+        if (worker == "") { worker = r.worker; from_route = true; }
         if (model == "") { model = r.model; }
         if (effort == "") { effort = r.effort; }
     }
+    let mut runs_on = kind_for_any(db);
     if (worker != "") {
         let (w, found, we) = worker_get(db, worker);
-        if (we != ok || !found) {
-            if (worker == r.worker && worker_in == "") { return 0, "", fail("the route " + route + " names the worker " + worker + ", and there's none called that"); }
-            return 0, "", fail("no worker called " + worker);
-        }
-        if (worker != r.worker && r.model != "" && model_in == "") {
-            // Command Code and Claude Code name their models differently
-            let mut route_kind = kind_command_code();
-            if (r.worker != "") {
-                let (rw, rfound, _rge) = worker_get(db, r.worker);
-                if (rfound) { route_kind = rw.kind; }
-            }
-            if (w.kind != route_kind) { return 0, "", fail("the route " + route + " is for " + kind_name(route_kind) + ", and " + worker + " runs " + kind_name(w.kind)); }
-        }
+        if ((we != ok || !found) && from_route) { return 0, "", fail("the route " + route + " names the worker " + worker + ", and there's none called that"); }
+        if (we != ok || !found) { return 0, "", fail("no worker called " + worker); }
+        runs_on = w.kind;
+    }
+    let only = model_only_for(model);
+    if (only != "" && only != runs_on) {
+        let mut why = "a task for any worker goes to " + kind_name(runs_on);
+        if (worker != "") { why = worker + " runs " + kind_name(runs_on); }
+        return 0, "", fail(model + " is a " + kind_name(only) + " model, and " + why);
     }
     let mut t = task_none();
     t.instructions = instructions;
@@ -119,6 +124,7 @@ fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str,
     t.want_worker = worker;
     t.model = model;
     t.effort = effort;
+    if (model != "" || effort != "") { t.made_for = runs_on; }
     let (id, ce) = task_create(db, t);
     if (ce != ok) { return 0, "", ce; }
     let mut who = "any worker";

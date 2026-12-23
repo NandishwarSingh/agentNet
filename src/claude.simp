@@ -42,6 +42,17 @@ fn kind_model(kind: str, model: str, unset: str) -> str {
     return "claude " + model;
 }
 
+// The kind of worker a model's name can only be for, or "" when it can't be
+// told: Command Code also has Claude models, under their full names.
+fn model_only_for(model: str) -> str {
+    let mut base = model;
+    let bracket = str_find(model, "[");
+    if (bracket > 0) { base = substr(model, 0, bracket); }
+    if (base == "opus" || base == "sonnet" || base == "haiku") { return kind_claude(); }
+    if (str_contains(model, "/") && !str_starts_with(model, "arn:")) { return kind_command_code(); }
+    return "";
+}
+
 // The program a kind of worker runs: what to start, the paths outside the
 // worker's home it has to read, and variables on top of box_env's.
 struct Program {

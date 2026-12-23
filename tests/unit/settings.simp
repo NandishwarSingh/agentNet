@@ -40,11 +40,18 @@ fn main() -> int {
     show_route(db, "hard");
     show_route(db, "small");
     show_route(db, "gone");
+    let _r5 = setting_set(db, "route.deep", "@c1 high");
+    let _r6 = setting_set(db, "route.easy", "low");
+    let _r7 = setting_set(db, "route.back", "xhigh opus @c1");
+    show_route(db, "deep");
+    show_route(db, "easy");
+    show_route(db, "back");
     print("routes: " + str_join(route_lines(db), "; "));
     let mut bad = list str;
     push(bad, "");
     push(bad, "a b c");
     push(bad, "a @w1 @w2");
+    push(bad, "low high max");
     push(bad, "@");
     push(bad, "--model x");
     push(bad, "a;b");

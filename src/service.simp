@@ -210,11 +210,8 @@ fn unpause(db: Db, dir: str) {
 // by a weekly limit, go to any worker, as long as another one is ready.
 fn free_stuck_tasks(db: Db, dir: str) {
     // the same workers task_claim gives an unpinned task to: Claude Code ones
-    // only when there are no others. A model chosen for a Claude Code worker
-    // means nothing to the others.
-    let claudes = "want_worker IN (SELECT name FROM workers WHERE kind = 'claude')";
-    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '', model = CASE WHEN " + claudes + " THEN '' ELSE model END, " +
-        "effort = CASE WHEN " + claudes + " THEN '' ELSE effort END WHERE state = 'queued' AND want_worker IN " +
+    // only when there are no others
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE state = 'queued' AND want_worker IN " +
         "(SELECT name FROM workers WHERE state = 'paused' AND paused_until > ?) AND EXISTS (SELECT 1 FROM workers WHERE state = 'ready' AND " +
         "(kind != 'claude' OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude')))");
     if (pe != ok) { return; }

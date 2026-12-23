@@ -584,12 +584,9 @@ fn cmd_run(args: list str) -> int {
     return 1;
 }
 
-// Queued tasks pinned to a worker that's gone can go to any worker. A model
-// chosen for a Claude Code worker means nothing to the others.
+// Queued tasks pinned to a worker that's gone can go to any worker.
 fn unpin_tasks(db: Db, w: Worker) {
-    let mut sets = "want_worker = ''";
-    if (w.kind == kind_claude()) { sets = sets + ", model = '', effort = ''"; }
-    let (st, pe) = db_prepare(db, "UPDATE tasks SET " + sets + " WHERE want_worker = ? AND state = 'queued'");
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE want_worker = ? AND state = 'queued'");
     if (pe != ok) { return; }
     let _b = bind_text(st, 1, w.name);
     let (_rc, _se) = step(st);

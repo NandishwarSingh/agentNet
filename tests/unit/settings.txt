@@ -9,10 +9,14 @@ route review: model [minimax/minimax-m4] effort [high] worker []
 route hard: model [] effort [] worker [c1]
 route small: model [deepseek/deepseek-v4.1-flash] effort [low] worker [w2]
 route gone: no route called gone; there's hard = @c1, review = minimax/minimax-m4 high, small =   deepseek/deepseek-v4.1-flash   low @w2 
-routes: hard = @c1; review = minimax/minimax-m4 high; small =   deepseek/deepseek-v4.1-flash   low @w2 
+route deep: model [] effort [high] worker [c1]
+route easy: model [] effort [low] worker []
+route back: model [opus] effort [xhigh] worker [c1]
+routes: back = xhigh opus @c1; deep = @c1 high; easy = low; hard = @c1; review = minimax/minimax-m4 high; small =   deepseek/deepseek-v4.1-flash   low @w2 
 route "" refused: true
 route "a b c" refused: true
 route "a @w1 @w2" refused: true
+route "low high max" refused: true
 route "@" refused: true
 route "--model x" refused: true
 route "a;b" refused: true
