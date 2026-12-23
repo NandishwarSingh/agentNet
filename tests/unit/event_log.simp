@@ -1,0 +1,159 @@
+// What a run's event log keeps of its stream, with run_step reading from a
+// real pipe but no worker and no sandbox: runs on Linux too. Each case
+// prints the log's lines in order, a command's updates as id:first-last.
+import "../../src/runner.simp";
+import "../../.toolchain/simple/lib/process.simp";
+import "../../.toolchain/simple/lib/poll.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+
+fn ev(body: str) -> str { return "{\"type\":\"event\",\"event\":{" + body + "}}\n"; }
+fn queued(id: str) -> str { return ev("\"type\":\"tool_queued\",\"toolCallId\":\"" + id + "\",\"toolName\":\"shell_command\",\"input\":{}"); }
+fn completed(id: str) -> str { return ev("\"type\":\"tool_completed\",\"toolCallId\":\"" + id + "\",\"toolName\":\"shell_command\",\"result\":[]"); }
+fn errored(id: str) -> str { return ev("\"type\":\"tool_errored\",\"toolCallId\":\"" + id + "\",\"toolName\":\"shell_command\""); }
+fn result() -> str { return "{\"type\":\"result\",\"subtype\":\"success\",\"sessionId\":\"s\"}\n"; }
+
+// Update n of a command, exactly 1024 bytes long. The output in it looks
+// like another command's id, which mustn't matter.
+fn update(id: str, n: int) -> str {
+    let head = "{\"type\":\"event\",\"event\":{\"type\":\"tool_update\",\"toolCallId\":\"" + id + "\",\"toolName\":\"shell_command\",\"partial\":[{\"type\":\"text\",\"text\":\"#" + str(n) + "# \\\"toolCallId\\\":\\\"z\\\"";
+    let tail = "\"}]}}\n";
+    return head + str_repeat("x", 1024 - len(head) - len(tail)) + tail;
+}
+
+fn updates(id: str, first: int, last: int) -> str {
+    let mut parts = list str;
+    for (n in first..last + 1) { push(parts, update(id, n)); }
+    return str_join(parts, "");
+}
+
+fn between(s: str, a: str, b: str) -> str {
+    let at = str_find(s, a);
+    if (at < 0) { return ""; }
+    let end = str_find_from(s, b, at + len(a));
+    if (end < 0) { return ""; }
+    return substr(s, at + len(a), end);
+}
+
+// The log's lines by name, with runs of consecutive updates put together.
+fn summary(text: str) -> str {
+    let (lines, _e) = str_split(text, "\n");
+    let mut out = list str;
+    let mut id = "";
+    let mut first = 0;
+    let mut last = 0;
+    for (i in 0..len(lines)) {
+        let line = lines[i];
+        let kind = between(line, "\"event\":{\"type\":\"", "\"");
+        let whole = str_ends_with(line, "}");
+        let this = between(line, "\"toolCallId\":\"", "\"");
+        let n = int(between(line, "#", "#"));
+        let more = whole && kind == "tool_update";
+        if (more && this == id && n == last + 1) { last = n; continue; }
+        if (id != "") { push(out, id + ":" + str(first) + "-" + str(last)); id = ""; }
+        if (line == "") { continue; }
+        if (more) { id = this; first = n; last = n; }
+        else if (!whole) { push(out, "cut(" + substr(line, 0, 50) + ")"); }
+        else if (kind != "") { push(out, kind + "(" + this + ")"); }
+        else { push(out, between(line, "{\"type\":\"", "\"")); }
+    }
+    return str_join(out, " ");
+}
+
+fn feed(tmp: str, text: str) -> RunHandle {
+    let mut h = run_handle_none();
+    h.log_path = tmp + "/log";
+    let _w = write_file(tmp + "/in", text);
+    let _t = write_file(h.log_path, "");
+    let mut args = list str;
+    push(args, tmp + "/in");
+    let (p, e) = proc_spawn("/bin/cat", args, list str);
+    if (e != ok) { print("FAIL cat: " + e.msg); return h; }
+    h.out_fd = p.stdout;
+    while (h.out_fd >= 0) {
+        let mut fds = list int;
+        push(fds, h.out_fd);
+        let (rev, pe) = poll_fds(fds, 5000);
+        if (pe != ok || !poll_ready(rev[0])) { print("FAIL poll"); break; }
+        h = run_step(h, rev[0], 0);
+    }
+    let _i = fd_close(p.stdin);
+    let _a = fd_close(p.cdp_in);
+    let _b = fd_close(p.cdp_out);
+    let (_c, _we) = proc_wait(p.pid);
+    return h;
+}
+
+fn check(tmp: str, name: str, text: str) {
+    let h = feed(tmp, text);
+    let r = run_finish(h);
+    let (log, _e) = read_file(h.log_path);
+    print(name + ": " + summary(log) + " | " + str(len(log)) + " bytes, " + str(r.tools_ended) + " of " + str(r.tool_calls) + " tools ended, " + r.outcome);
+}
+
+fn main() -> int {
+    let (tmp, te) = make_temp_dir("agentnet-log-");
+    if (te != ok) { print("FAIL temp: " + te.msg); return 1; }
+    let q = queued("a");
+    check(tmp, "stopped under the limit", q + updates("a", 1, 200));
+    check(tmp, "stopped at the limit", q + updates("a", 1, 256));
+    check(tmp, "stopped just over it", q + updates("a", 1, 260));
+    check(tmp, "stopped far over it", q + updates("a", 1, 5000));
+    check(tmp, "ended", q + updates("a", 1, 5000) + completed("a") + result());
+    check(tmp, "failed", q + updates("a", 1, 5000) + errored("a") + result());
+    check(tmp, "two, one ended", q + queued("b") + updates("a", 1, 300) + updates("b", 1, 300) + completed("a") + updates("b", 301, 310));
+    check(tmp, "two, taking turns", q + queued("b") + updates("a", 1, 256) + updates("b", 1, 256)
+        + updates("a", 257, 258) + updates("b", 257, 258) + updates("a", 259, 260));
+    check(tmp, "never ended, then the result", q + updates("a", 1, 260) + ev("\"type\":\"run_end\"") + result() + ev("\"type\":\"late\""));
+    check(tmp, "updates after the result", q + updates("a", 1, 260) + result() + updates("a", 261, 262));
+
+    let mut text = "";
+    let mut msg = ev("\"type\":\"message_start\"");
+    for (i in 0..2000) {
+        text = text + "word ";
+        msg = msg + ev("\"type\":\"message_update\",\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}]");
+    }
+    let end = ev("\"type\":\"message_end\",\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}]");
+    check(tmp, "a long message, " + str(len(msg) / 1000000) + " MB of updates", msg + end + result());
+
+    let u = update("a", 261);
+    let whole = substr(u, 0, len(u) - 1);
+    let half = substr(u, 0, 500);
+    check(tmp, "last update without its newline", q + updates("a", 1, 5) + substr(update("a", 6), 0, 1023));
+    check(tmp, "the same over the limit", q + updates("a", 1, 260) + whole);
+    check(tmp, "last update cut off", q + updates("a", 1, 260) + half);
+    check(tmp, "result without its newline", q + updates("a", 1, 260) + substr(result(), 0, len(result()) - 1));
+    check(tmp, "command's end without its newline", q + updates("a", 1, 260) + substr(completed("a"), 0, len(completed("a")) - 1));
+    check(tmp, "message update without its newline", q + ev("\"type\":\"message_update\",\"content\":[]") + "{\"type\":\"event\",\"event\":{\"type\":\"message_update\",\"content\":[]}}");
+
+    // more commands at once than are counted on their own: 64 stay silent,
+    // and three share a count; one of those ends
+    let mut many = "";
+    for (i in 0..64) { many = many + update("s" + str(i), 1); }
+    let h = feed(tmp, many + updates("x", 1, 200) + updates("y", 1, 100) + updates("w", 1, 20) + completed("y") + updates("x", 201, 210) + completed("s1") + updates("w", 21, 22));
+    print("many at once: " + str(len(h.commands)) + " counts, " + str(len(h.kept)) + " lines kept");
+    let _r = run_finish(h);
+    let (log, _e) = read_file(h.log_path);
+    let s = summary(log);
+    print("their log: ... " + substr(s, str_find(s, "s63:"), len(s)));
+
+    // memory: many commands that never end, each over the limit
+    let mut parts = list str;
+    for (i in 0..100) { push(parts, updates("n" + str(i), 1, 500)); }
+    let m = feed(tmp, str_join(parts, ""));
+    let mut bytes = 0;
+    for (n in m.kept) { bytes = bytes + len(m.kept[n].line); }
+    print("100 that never end: " + str(len(m.commands)) + " counts, " + str(bytes / 1024) + " KB kept of " + str(100 * 500) + " KB");
+
+    // a long line in many reads is put back together
+    let long = ev("\"type\":\"message_end\",\"content\":[{\"type\":\"text\",\"text\":\"" + str_repeat("0123456789", 500000) + "\"}]");
+    let l = feed(tmp, q + long + result());
+    let lr = run_finish(l);
+    let (ltext, _le) = read_file(l.log_path);
+    print("a 5 MB line: in the log " + str(ltext == q + long + result()) + ", read " + str(lr.last_text == str_repeat("0123456789", 500000)) + ", " + lr.outcome);
+
+    let re = remove_tree(tmp);
+    if (re != ok) { print("FAIL cleanup: " + re.msg); return 1; }
+    return 0;
+}

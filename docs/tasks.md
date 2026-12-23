@@ -101,11 +101,21 @@ Task:
 
 The event stream of the run is appended to
 `~/.agentnet/tasks/<id>/events.ndjson`, and one row per run goes in the `runs`
-table (worker, model, outcome, turns, tool calls, tokens, time). The updates
-Command Code sends while a command runs are left out: each one repeats the
-command's latest output, and one program that printed without stopping filled
-2.5 GB. The output is in the event for the command's end. If the run stops
-before the command does, its last update is kept.
+table (worker, model, outcome, turns, tool calls, tokens, time).
+
+While a command runs, Command Code sends its output in `tool_update` lines,
+each with what was printed since the one before it. The event for the
+command's end has at most 30,000 characters per stream, so the middle of longer
+output is only in the updates. One program that printed without stopping filled
+2.5 GB with them, so the log takes the first 256 KB of a command's updates and
+the newest 128 KB after that wait in memory. They're dropped when the command
+ends. If it never does, they're logged before the `result` line, or at the end
+of the run when there's none, and what came between is missing without a mark.
+Up to 64 commands running at once are counted each on their own, and any more
+share one count, so with updates of 96 KB a run keeps at most about 15 MB in memory.
+
+`message_update` lines aren't logged: each repeats the whole message so far,
+and `message_end` has all of it.
 
 ## Collecting the changes
 

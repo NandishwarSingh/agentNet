@@ -52,5 +52,6 @@ fi
 RUN_FLAGS=""
 "$bin" run w1 "simple" > "$tmp/out" 2>&1
 log=$(sed -n 's/^events: //p' "$tmp/out")
-[ -f "$log" ] && cmp -s "$log" tests/fixtures/command-code/simple.ndjson && echo "PASS runner: the event log is the raw stream" || { echo "FAIL runner: event log"; fail=1; }
+grep -v '^{"type":"event","event":{"type":"message_update"' tests/fixtures/command-code/simple.ndjson > "$tmp/logged"
+[ -f "$log" ] && cmp -s "$log" "$tmp/logged" && echo "PASS runner: the event log is the raw stream, without the repeats of a message so far" || { echo "FAIL runner: event log"; fail=1; }
 exit $fail

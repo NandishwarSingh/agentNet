@@ -1,0 +1,21 @@
+stopped under the limit: tool_queued(a) a:1-200 | 204903 bytes, 0 of 1 tools ended, failed
+stopped at the limit: tool_queued(a) a:1-256 | 262247 bytes, 0 of 1 tools ended, failed
+stopped just over it: tool_queued(a) a:1-260 | 266343 bytes, 0 of 1 tools ended, failed
+stopped far over it: tool_queued(a) a:1-256 a:4873-5000 | 393319 bytes, 0 of 1 tools ended, failed
+ended: tool_queued(a) a:1-256 tool_completed(a) result | 262408 bytes, 1 of 1 tools ended, done
+failed: tool_queued(a) a:1-256 tool_errored(a) result | 262394 bytes, 1 of 1 tools ended, done
+two, one ended: tool_queued(a) tool_queued(b) a:1-256 b:1-256 tool_completed(a) b:257-310 | 579897 bytes, 1 of 2 tools ended, failed
+two, taking turns: tool_queued(a) tool_queued(b) a:1-256 b:1-256 a:257-258 b:257-258 a:259-260 | 530638 bytes, 0 of 2 tools ended, failed
+never ended, then the result: tool_queued(a) a:1-256 run_end() a:257-260 result late() | 266482 bytes, 0 of 1 tools ended, done
+updates after the result: tool_queued(a) a:1-260 result a:261-262 | 268445 bytes, 0 of 1 tools ended, done
+a long message, 10 MB of updates: message_start() message_end() result | 10190 bytes, 0 of 0 tools ended, done
+last update without its newline: tool_queued(a) a:1-6 | 6247 bytes, 0 of 1 tools ended, failed
+the same over the limit: tool_queued(a) a:1-261 | 267367 bytes, 0 of 1 tools ended, failed
+last update cut off: tool_queued(a) a:1-260 cut({"type":"event","event":{"type":"tool_update","too) | 266844 bytes, 0 of 1 tools ended, failed
+result without its newline: tool_queued(a) a:1-260 result | 266397 bytes, 0 of 1 tools ended, done
+command's end without its newline: tool_queued(a) a:1-256 tool_completed(a) | 262354 bytes, 1 of 1 tools ended, failed
+message update without its newline: tool_queued(a) | 103 bytes, 0 of 1 tools ended, failed
+many at once: 64 counts, 32 lines kept
+their log: ... s63:1-1 x:1-200 y:1-56 tool_completed(y) tool_completed(s1) w:1-20 x:201-210 w:21-22
+100 that never end: 65 counts, 8320 KB kept of 50000 KB
+a 5 MB line: in the log true, read true, done

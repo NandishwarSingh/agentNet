@@ -206,17 +206,33 @@ fn run_take_line(r_in: RunResult, line: str) -> RunResult {
     return r;
 }
 
+// How much of a running command's updates is in the log and in memory.
+struct CommandLog {
+    logged: int,  // bytes in the log
+    kept: int,    // bytes in memory
+    oldest: int,  // no line in memory has a number below this
+}
+
+// An update that's in memory and not in the log.
+struct KeptUpdate {
+    id: str,     // its toolCallId
+    group: str,  // whose CommandLog counts it: the id, or "" for the shared one
+    line: str,
+}
+
 // A run in progress: its process, its two pipes (-1 once closed), what's
 // been read so far, and when it has to be done by.
 struct RunHandle {
     pid: int,
     out_fd: int,
     err_fd: int,
-    pending: str,
+    pending: list str,  // the pieces of a line that hasn't ended yet
     err_text: str,
     deadline: int,
     log_path: str,
-    last_update: str,  // the running command's latest output, not in the log yet
+    commands: map str CommandLog,  // the running commands that sent updates, by id
+    kept: map int KeptUpdate,      // by number, in the order they came
+    next_kept: int,
     result: RunResult,
     started: bool,
     exited: bool,    // the program has ended; its pipes may still be open
@@ -226,7 +242,8 @@ struct RunHandle {
 }
 
 fn run_handle_none() -> RunHandle {
-    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: "", err_text: "", deadline: 0, log_path: "", last_update: "", result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
+    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: list str, err_text: "", deadline: 0, log_path: "",
+        commands: map str CommandLog, kept: map int KeptUpdate, next_kept: 0, result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
 }
 
 fn command_code_run_cmd(prompt: str, o: RunOpts) -> list str {
@@ -304,16 +321,128 @@ fn run_late(h: RunHandle) -> bool {
     return h.started && now_ms() >= h.deadline;
 }
 
-// While a command runs, Command Code sends its latest output, up to 96 KB,
-// again with every update, and all of it once more when the command ends. A
-// program that prints without stopping would fill the disk with its updates,
-// so the log leaves them out.
+// While a command runs, Command Code sends its output in updates. Each holds
+// what was printed since the one before it, up to 96 KB, so together they're
+// all of the output. The event for the command's end has at most 30,000
+// characters of each stream: the middle of longer output is only in the
+// updates. A program that prints without stopping would fill the disk with
+// them, so one command gets update_log_max bytes of the log. After that its
+// updates stay in memory, the newest update_keep_min bytes of them, and are
+// logged only if the command never ends.
 fn is_tool_update(line: str) -> bool {
     return str_starts_with(line, "{\"type\":\"event\",\"event\":{\"type\":\"tool_update\"");
 }
 
+fn update_log_max() -> int { return 262144; }
+fn update_keep_min() -> int { return 131072; }
+
+// What bounds the memory: a command that ended is forgotten, and at most
+// this many running ones are counted each on their own. Any more share one
+// more count, as if they were one command. Each count keeps less than
+// update_keep_min bytes and one line, about 15 MB in all with 96 KB updates.
+fn commands_max() -> int { return 64; }
+
+// While the model writes, each of these repeats the whole message so far.
+// They're not logged: message_end and the deltas have the text.
+fn is_message_update(line: str) -> bool {
+    return str_starts_with(line, "{\"type\":\"event\",\"event\":{\"type\":\"message_update\"");
+}
+
+fn is_result(line: str) -> bool {
+    return str_starts_with(line, "{\"type\":\"result\"");
+}
+
+// The toolCallId in a line, as it's written there, or "". It's near the
+// start, so this doesn't read the output after it. Quotes inside a JSON
+// string are escaped, so output can't look like the key.
+fn tool_call_id(line: str) -> str {
+    let key = "\"toolCallId\":\"";
+    let at = str_find(line, key);
+    if (at < 0) { return ""; }
+    let end = str_find_from(line, "\"", at + len(key));
+    if (end < 0) { return ""; }
+    return substr(line, at + len(key), end);
+}
+
+fn kept_text(kept: map int KeptUpdate) -> str {
+    let mut lines = list str;
+    for (n in kept) { push(lines, kept[n].line); }
+    return str_join(lines, "");
+}
+
 fn log_append(h: RunHandle, text: str) {
     if (h.log_path != "" && len(text) > 0) { let _l = append_file(h.log_path, text); }
+}
+
+// Take complete lines, each with its newline: fold them into the result and
+// log them. It takes a chunk's lines together because the maps are copied
+// once for each call.
+fn run_take_lines(h_in: RunHandle, lines: list str) -> RunHandle {
+    let mut h = h_in;
+    let mut commands = h.commands;
+    let mut kept = h.kept;
+    let mut out = list str;
+    for (i in 0..len(lines)) {
+        let line = lines[i];
+        if (is_message_update(line)) { continue; }
+        if (is_tool_update(line)) {
+            let id = tool_call_id(line);
+            let mut group = id;
+            // one without a count of its own shares the last one, and stays
+            // there while that keeps any lines, so its own stay in order
+            if (!has(commands, id) && (len(commands) >= commands_max() || (has(commands, "") && commands[""].kept > 0))) { group = ""; }
+            let mut c = CommandLog { logged: 0, kept: 0, oldest: 0 };
+            if (has(commands, group)) { c = commands[group]; }
+            if (c.logged < update_log_max()) {
+                c.logged = c.logged + len(line);
+                push(out, line);
+            } else {
+                if (c.kept == 0) { c.oldest = h.next_kept; }
+                kept[h.next_kept] = KeptUpdate { id: id, group: group, line: line };
+                h.next_kept = h.next_kept + 1;
+                c.kept = c.kept + len(line);
+                while (c.kept > update_keep_min()) {
+                    while (!has(kept, c.oldest) || kept[c.oldest].group != group) { c.oldest = c.oldest + 1; }
+                    let n = len(kept[c.oldest].line);
+                    if (c.kept - n < update_keep_min()) { break; }
+                    del(kept, c.oldest);
+                    c.kept = c.kept - n;
+                }
+            }
+            commands[group] = c;
+            continue;
+        }
+        if (is_result(line) && len(kept) > 0) {
+            push(out, kept_text(kept));
+            kept = map int KeptUpdate;
+            for (group in commands) {
+                let mut c = commands[group];
+                c.kept = 0;
+                commands[group] = c;
+            }
+        }
+        let ended = h.result.tools_ended;
+        h.result = run_take_line(h.result, line);
+        if (h.result.tools_ended != ended && len(commands) > 0) {
+            let id = tool_call_id(line);
+            if (id != "") {
+                for (n in kept) {
+                    if (kept[n].id != id) { continue; }
+                    let group = kept[n].group;
+                    let mut c = commands[group];
+                    c.kept = c.kept - len(kept[n].line);
+                    commands[group] = c;
+                    del(kept, n);
+                }
+                del(commands, id);
+            }
+        }
+        push(out, line);
+    }
+    h.commands = commands;
+    h.kept = kept;
+    log_append(h, str_join(out, ""));
+    return h;
 }
 
 // Read whatever is ready. rev_out and rev_err are poll's revents for the
@@ -330,21 +459,23 @@ fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
             let _x = fd_close(h.out_fd);
             h.out_fd = -1;
         } else {
-            h.pending = h.pending + chunk;
-            let mut kept = list str;
             let tools = h.result.tool_calls + h.result.tools_ended;
+            let mut lines = list str;
+            let mut from = 0;
             while (true) {
-                let nl = str_find(h.pending, "\n");
+                let nl = str_find_from(chunk, "\n", from);
                 if (nl < 0) { break; }
-                let line = substr(h.pending, 0, nl);
-                h.pending = substr(h.pending, nl + 1, len(h.pending));
-                if (is_tool_update(line)) { h.last_update = line; continue; }
-                let ended = h.result.tools_ended;
-                h.result = run_take_line(h.result, line);
-                if (h.result.tools_ended != ended) { h.last_update = ""; }
-                push(kept, line + "\n");
+                let mut line = substr(chunk, from, nl + 1);
+                from = nl + 1;
+                if (len(h.pending) > 0) {
+                    push(h.pending, line);
+                    line = str_join(h.pending, "");
+                    h.pending = list str;
+                }
+                push(lines, line);
             }
-            log_append(h, str_join(kept, ""));
+            if (from < len(chunk)) { push(h.pending, substr(chunk, from, len(chunk))); }
+            if (len(lines) > 0) { h = run_take_lines(h, lines); }
             if (h.result.tool_calls + h.result.tools_ended != tools) { h.tool_at = now_ms(); }
         }
     }
@@ -379,10 +510,18 @@ fn run_finish(h_in: RunHandle) -> RunResult {
     let mut h = h_in;
     let timed_out = run_late(h) && run_open(h);
     if (timed_out) { let _k = run_stop(h, 9); }
-    if (len(h.pending) > 0) { h.result = run_take_line(h.result, h.pending); }
-    // a command that never ended has its output nowhere else
-    if (h.last_update != "" && h.result.tool_calls > h.result.tools_ended) { log_append(h, h.last_update + "\n"); }
-    if (len(h.pending) > 0 && !is_tool_update(h.pending)) { log_append(h, h.pending + "\n"); }
+    // the last line may have come without its newline, or cut off
+    let mut cut = str_join(h.pending, "");
+    let (_n, _r, pe) = json_parse(cut);
+    if (pe == ok) {
+        let mut last = list str;
+        push(last, cut + "\n");
+        h = run_take_lines(h, last);
+        cut = "";
+    }
+    // commands that never ended have this output nowhere else
+    log_append(h, kept_text(h.kept));
+    if (cut != "") { log_append(h, cut + "\n"); }
     if (h.out_fd >= 0) { let _a = fd_close(h.out_fd); }
     if (h.err_fd >= 0) { let _b = fd_close(h.err_fd); }
     let mut r = h.result;
