@@ -19,6 +19,16 @@ fn show(name: str, line: str) {
     print(name + ": [" + shown(log_entry(line)) + "]");
 }
 
+fn show_file(name: str, path: str) {
+    let (text, e) = read_file(path);
+    if (e != ok) { print(name + ": read error [" + e.msg + "]"); return; }
+    let (lines, _se) = str_split(text, "\n");
+    for (i in 0..len(lines)) {
+        if (len(lines[i]) == 0) { continue; }
+        show(name + " " + str(i + 1), lines[i]);
+    }
+}
+
 fn main() -> int {
     show("run_start", "{\"type\":\"event\",\"event\":{\"type\":\"run_start\",\"sessionId\":\"abc-123\"}}");
 
@@ -66,5 +76,53 @@ fn main() -> int {
     let c1 = "a" + chr(194) + chr(155) + "2Jb" + chr(195) + chr(169) + chr(194) + chr(163);
     print("log_safe drops U+009B: " + str(log_safe(c1) == "a2Jb" + chr(195) + chr(169) + chr(194) + chr(163)));
     print("events drop it too: " + str(printable(c1) == "a 2Jb" + chr(195) + chr(169) + chr(194) + chr(163)));
+
+    show("claude system init", "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-session-2\"}");
+    show("claude system other", "{\"type\":\"system\",\"subtype\":\"permission_denied\",\"message\":\"no\",\"session_id\":\"s\"}");
+    show("claude system api_retry", "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error\":\"overloaded\"}");
+    show("claude system api_retry no error", "{\"type\":\"system\",\"subtype\":\"api_retry\"}");
+    show("claude system api_retry bad error", "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error\":9}");
+
+    show("claude assistant text", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"  hello  \"}]}}");
+    show("claude assistant tool_use", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -la\",\"description\":\"list\"}}]}}");
+    show("claude assistant thinking", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"other\"}]}}");
+    show("claude assistant mixed", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"text\",\"text\":\" first \"},{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/x\"}},{\"type\":\"text\",\"text\":\"last\"}]}}");
+    let claude_long_cmd = "echo " + str_repeat("abcdefghij", 25);
+    let claude_long_e = log_entry("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"" + claude_long_cmd + "\"}}]}}");
+    print("claude tool_use long: len " + str(len(claude_long_e)) + ", ends dots " + str(str_ends_with(claude_long_e, "...")));
+
+    show("claude user result string", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"hello\\nworld\"}]}}");
+    show("claude user result lines", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"" + body + "\"}]}}");
+    show("claude user result array", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"text\",\"text\":\" two\"}]}]}}");
+    let claude_cut_e = log_entry("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"" + cut_line + "\"}]}}");
+    print("claude user result cut: len " + str(len(claude_cut_e)) + ", begins [" + substr(claude_cut_e, 0, 5) + "]");
+    show("claude user two results", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"first\"},{\"type\":\"tool_result\",\"content\":\"second\"}]}}");
+    show("claude user plain string", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"plain text\"}}");
+    show("claude user other block", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}");
+    show("claude user empty result", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"  \\n\"}]}}");
+
+    show("claude rate limit event", "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}");
+
+    show("claude result success", "{\"type\":\"result\",\"session_id\":\"claude-session-2\",\"subtype\":\"success\",\"is_error\":false,\"usage\":{\"input_tokens\":6,\"cache_creation_input_tokens\":8425,\"cache_read_input_tokens\":43213,\"output_tokens\":401},\"result\":\"done\"}");
+    show("claude result failed", "{\"type\":\"result\",\"session_id\":\"s\",\"subtype\":\"success\",\"is_error\":true,\"usage\":{\"input_tokens\":0,\"output_tokens\":0},\"result\":\"bad model\"}");
+    show("claude result errors", "{\"type\":\"result\",\"session_id\":\"s\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":7728,\"cache_read_input_tokens\":9157,\"output_tokens\":106},\"errors\":[\"Reached maximum number of turns (1)\",5,\"more\"]}");
+    show("claude result no error text", "{\"type\":\"result\",\"session_id\":\"s\",\"subtype\":\"error_x\",\"is_error\":true,\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}");
+    show("claude result no usage", "{\"type\":\"result\",\"session_id\":\"s\",\"subtype\":\"success\"}");
+    show("command code result session", "{\"type\":\"result\",\"sessionId\":\"abc\",\"subtype\":\"success\",\"usage\":{\"inputTokens\":5,\"outputTokens\":6},\"stopReason\":\"end_turn\"}");
+
+    show("claude assistant no message", "{\"type\":\"assistant\"}");
+    show("claude assistant message string", "{\"type\":\"assistant\",\"message\":\"hi\"}");
+    show("claude assistant content string", "{\"type\":\"assistant\",\"message\":{\"content\":\"hi\"}}");
+    show("claude assistant block number", "{\"type\":\"assistant\",\"message\":{\"content\":[1]}}");
+    show("claude assistant block mixed bad", "{\"type\":\"assistant\",\"message\":{\"content\":[1,{\"type\":\"text\",\"text\":\"ok\"}]}}");
+    show("claude user no message", "{\"type\":\"user\"}");
+    show("claude user message string", "{\"type\":\"user\",\"message\":7}");
+    show("claude user content number", "{\"type\":\"user\",\"message\":{\"content\":5}}");
+    show("claude user block number", "{\"type\":\"user\",\"message\":{\"content\":[true]}}");
+    show("claude user result bad content", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":42}]}}");
+    show("claude user result array bad items", "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[1,{\"type\":\"text\",\"text\":\"ok\"}]}]}}");
+
+    show_file("claude tools", "tests/fixtures/claude/tools.ndjson");
+    show_file("claude badmodel", "tests/fixtures/claude/badmodel.ndjson");
     return 0;
 }

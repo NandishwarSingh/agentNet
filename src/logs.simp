@@ -1,5 +1,6 @@
 // A task's output in readable form: its messages, tool calls and how each
-// run ended, from the raw Command Code event stream in the task's folder.
+// run ended, from the raw event stream in the task's folder, Command Code's
+// or Claude Code's.
 // Everything a worker wrote passes through log_safe before it is printed, so
 // it can't move the cursor or recolour the terminal.
 
@@ -12,6 +13,7 @@ import "tasks.simp";
 import "workers.simp";
 import "workspace.simp";
 import "runner.simp";
+import "claude.simp";
 import "events.simp";
 
 // One line of plain text: line breaks and tabs become spaces.
@@ -58,6 +60,15 @@ fn log_input_detail(nodes: list JsonNode, inp: int) -> str {
     return json_stringify(nodes, inp);
 }
 
+// A tool call on one line, at most 200 characters.
+fn log_tool_line(nodes: list JsonNode, name_in: str, inp: int) -> str {
+    let name = log_flat(str_trim(name_in));
+    let detail = log_flat(str_trim(log_input_detail(nodes, inp)));
+    let mut out = "> " + name + ": " + detail;
+    if (len(out) > 200) { out = substr(out, 0, 197) + "..."; }
+    return out;
+}
+
 // The text parts of a message_end, trimmed and joined with newlines.
 fn log_message_text(nodes: list JsonNode, ev: int) -> str {
     let content = json_get_key(nodes, ev, "content");
@@ -74,16 +85,9 @@ fn log_message_text(nodes: list JsonNode, ev: int) -> str {
     return str_join(parts, "\n");
 }
 
-// The text of a tool_completed result: its first five lines, cut at 200
-// characters and indented, with a count of any lines left over.
-fn log_tool_completed(nodes: list JsonNode, ev: int) -> str {
-    let res = json_get_key(nodes, ev, "result");
-    if (res < 0 || json_kind(nodes, res) != json_kind_array()) { return ""; }
-    let mut text = "";
-    for (i in 0..json_child_count(nodes, res)) {
-        let item = json_get_index(nodes, res, i);
-        text = text + json_text(nodes, item, "text");
-    }
+// A tool result's first five lines, cut at 200 characters and indented,
+// with a count of any lines left over.
+fn log_tool_result_text(text: str) -> str {
     let mut end = len(text);
     while (end > 0 && (text[end - 1] == '\n' || text[end - 1] == '\r')) { end = end - 1; }
     if (end == 0) { return ""; }
@@ -104,6 +108,17 @@ fn log_tool_completed(nodes: list JsonNode, ev: int) -> str {
     return s;
 }
 
+fn log_tool_completed(nodes: list JsonNode, ev: int) -> str {
+    let res = json_get_key(nodes, ev, "result");
+    if (res < 0 || json_kind(nodes, res) != json_kind_array()) { return ""; }
+    let mut text = "";
+    for (i in 0..json_child_count(nodes, res)) {
+        let item = json_get_index(nodes, res, i);
+        text = text + json_text(nodes, item, "text");
+    }
+    return log_tool_result_text(text);
+}
+
 fn log_result_line(nodes: list JsonNode, root: int) -> str {
     let sub = json_text(nodes, root, "subtype");
     let mut tin = 0;
@@ -119,6 +134,82 @@ fn log_result_line(nodes: list JsonNode, root: int) -> str {
     return s;
 }
 
+// The list of parts in a Claude Code message, or -1.
+fn log_blocks(nodes: list JsonNode, root: int) -> int {
+    let msg = json_object(nodes, root, "message");
+    if (msg < 0) { return -1; }
+    return json_array(nodes, msg, "content");
+}
+
+fn log_system_line(nodes: list JsonNode, root: int) -> str {
+    let sub = json_text(nodes, root, "subtype");
+    if (sub == "init") {
+        return "== run, session " + json_text(nodes, root, "session_id");
+    }
+    if (sub == "api_retry") {
+        let err = json_get_key(nodes, root, "error");
+        if (err >= 0 && json_kind(nodes, err) == json_kind_str()) {
+            return "== retrying: " + json_str_decoded(nodes, err);
+        }
+    }
+    return "";
+}
+
+fn log_assistant_line(nodes: list JsonNode, root: int) -> str {
+    let content = log_blocks(nodes, root);
+    if (content < 0) { return ""; }
+    let mut parts = list str;
+    for (i in 0..json_child_count(nodes, content)) {
+        let block = json_get_index(nodes, content, i);
+        if (json_kind(nodes, block) != json_kind_object()) { continue; }
+        let bt = json_text(nodes, block, "type");
+        if (bt == "text") {
+            let text = str_trim(json_text(nodes, block, "text"));
+            if (len(text) > 0) { push(parts, text); }
+        } else if (bt == "tool_use") {
+            let name = json_text(nodes, block, "name");
+            let inp = json_get_key(nodes, block, "input");
+            push(parts, log_tool_line(nodes, name, inp));
+        }
+    }
+    return str_join(parts, "\n");
+}
+
+fn log_user_line(nodes: list JsonNode, root: int) -> str {
+    let content = log_blocks(nodes, root);
+    if (content < 0) { return ""; }
+    let mut parts = list str;
+    for (i in 0..json_child_count(nodes, content)) {
+        let block = json_get_index(nodes, content, i);
+        if (json_kind(nodes, block) != json_kind_object()) { continue; }
+        if (json_text(nodes, block, "type") == "tool_result") {
+            let s = log_tool_result_text(claude_result_text(nodes, block));
+            if (len(s) > 0) { push(parts, s); }
+        }
+    }
+    return str_join(parts, "\n");
+}
+
+fn log_claude_result_line(nodes: list JsonNode, root: int) -> str {
+    let sub = json_text(nodes, root, "subtype");
+    let is_err = json_flag(nodes, root, "is_error");
+    let mut word = sub;
+    if (is_err && sub == "success") { word = "failed"; }
+    let mut tin = 0;
+    let mut tout = 0;
+    let u = json_get_key(nodes, root, "usage");
+    if (u >= 0 && json_kind(nodes, u) == json_kind_object()) {
+        tin = claude_tokens_in(nodes, u);
+        tout = json_int(nodes, u, "output_tokens");
+    }
+    let mut s = "== ended: " + word + ", " + str(tin) + " tokens in, " + str(tout) + " out";
+    if (is_err) {
+        let err = claude_error(nodes, root);
+        if (len(err) > 0) { s = s + ", " + err; }
+    }
+    return s;
+}
+
 // The readable form of one line of the event stream, or "" when there is
 // nothing to show. Bad input never fails: it just gives "".
 fn log_entry(line: str) -> str {
@@ -127,7 +218,15 @@ fn log_entry(line: str) -> str {
     if (pe != ok || root < 0 || root >= len(nodes)) { return ""; }
     if (json_kind(nodes, root) != json_kind_object()) { return ""; }
     let kind = json_text(nodes, root, "type");
-    if (kind == "result") { return log_result_line(nodes, root); }
+    if (kind == "result") {
+        let sid = json_get_key(nodes, root, "session_id");
+        if (sid >= 0) { return log_claude_result_line(nodes, root); }
+        return log_result_line(nodes, root);
+    }
+    if (kind == "system") { return log_system_line(nodes, root); }
+    if (kind == "assistant") { return log_assistant_line(nodes, root); }
+    if (kind == "user") { return log_user_line(nodes, root); }
+    if (kind == "rate_limit_event") { return ""; }
     if (kind != "event") { return ""; }
     let ev = json_get_key(nodes, root, "event");
     if (ev < 0 || json_kind(nodes, ev) != json_kind_object()) { return ""; }
@@ -137,12 +236,9 @@ fn log_entry(line: str) -> str {
     }
     if (et == "message_end") { return log_message_text(nodes, ev); }
     if (et == "tool_queued") {
-        let name = log_flat(str_trim(json_text(nodes, ev, "toolName")));
-        let input = json_get_key(nodes, ev, "input");
-        let detail = log_flat(str_trim(log_input_detail(nodes, input)));
-        let mut out = "> " + name + ": " + detail;
-        if (len(out) > 200) { out = substr(out, 0, 197) + "..."; }
-        return out;
+        let name = json_text(nodes, ev, "toolName");
+        let inp = json_get_key(nodes, ev, "input");
+        return log_tool_line(nodes, name, inp);
     }
     if (et == "tool_completed") { return log_tool_completed(nodes, ev); }
     return "";

@@ -261,6 +261,19 @@ fn claude_message(r_in: RunResult, nodes: list JsonNode, root: int, from_model: 
     return r;
 }
 
+// Why a run ended in an error: the result's text, or its list of errors.
+fn claude_error(nodes: list JsonNode, root: int) -> str {
+    let text = json_text(nodes, root, "result");
+    let errors = json_array(nodes, root, "errors");
+    if (text != "" || errors < 0) { return text; }
+    let mut all = list str;
+    for (i in 0..json_child_count(nodes, errors)) {
+        let e = json_get_index(nodes, errors, i);
+        if (json_kind(nodes, e) == json_kind_str()) { push(all, json_str_decoded(nodes, e)); }
+    }
+    return str_join(all, "; ");
+}
+
 fn claude_result(r_in: RunResult, nodes: list JsonNode, root: int) -> RunResult {
     let mut r = r_in;
     r.session = json_text(nodes, root, "session_id");
@@ -273,24 +286,14 @@ fn claude_result(r_in: RunResult, nodes: list JsonNode, root: int) -> RunResult 
         r.cache_read = json_int(nodes, u, "cache_read_input_tokens");
     }
     let sub = json_text(nodes, root, "subtype");
-    let text = json_text(nodes, root, "result");
     if (sub == "success" && !json_flag(nodes, root, "is_error")) {
         r.outcome = "done";
-        r.final_text = text;
+        r.final_text = json_text(nodes, root, "result");
         return r;
     }
     r.outcome = "failed";
     if (sub == "error_max_turns") { r.outcome = "max-turns"; }
-    r.error_text = text;
-    let errors = json_array(nodes, root, "errors");
-    if (text == "" && errors >= 0) {
-        let mut all = list str;
-        for (i in 0..json_child_count(nodes, errors)) {
-            let e = json_get_index(nodes, errors, i);
-            if (json_kind(nodes, e) == json_kind_str()) { push(all, json_str_decoded(nodes, e)); }
-        }
-        r.error_text = str_join(all, "; ");
-    }
+    r.error_text = claude_error(nodes, root);
     // the message only has a time of day ("resets 3:45pm"); the event before
     // it has the moment
     if (r.limit_reset > 0) { r.run_error = "limit resets at " + utc_iso(r.limit_reset); }
