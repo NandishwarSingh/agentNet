@@ -38,10 +38,12 @@ grep -q 'worker w1 is logged in to Command Code: ready' "$AGENTNET_HOME/service.
 # cancel a running task
 "$bin" task "fake:hang forever" --repo "$repo" --worker w1 > /dev/null
 wait_for 10 '[ "$(tstate 2)" = running ]' || no "task 2 never ran"
+mine="$(cd "$AGENTNET_HOME" && pwd -P)/boxes/w1/.local/bin/command-code"    # other tests may be running too
+wait_for 10 'pgrep -f "$mine" > /dev/null' || no "its run isn't found"
 sleep 1
 "$bin" cancel 2 > /dev/null
-wait_for 5 '! pgrep -f "boxes/w1/.local/bin/command-code" > /dev/null' && ok "cancelling a running task stops its run" || no "the run is still going"
-[ "$(db "SELECT kind FROM runs WHERE task_id = 2")" = cancelled ] && ok "the run is recorded as cancelled" || no "runs: $(db "SELECT kind FROM runs WHERE task_id = 2")"
+wait_for 5 '! pgrep -f "$mine" > /dev/null' && ok "cancelling a running task stops its run" || no "the run is still going"
+wait_for 5 '[ "$(db "SELECT kind FROM runs WHERE task_id = 2")" = cancelled ]' && ok "the run is recorded as cancelled" || no "runs: $(db "SELECT kind FROM runs WHERE task_id = 2")"
 "$bin" task "fake:good next" --repo "$repo" --worker w1 > /dev/null
 wait_for 10 '[ "$(tstate 3)" = done ]' && ok "the worker is free for the next task" || no "task 3 $(tstate 3)"
 [ "$(tstate 2)" = cancelled ] && ok "the cancelled task stays cancelled" || no "task 2 $(tstate 2)"
