@@ -1,0 +1,94 @@
+// Claude Code's stream, its errors and its login check, over recordings of
+// real output, with no sandbox: runs on Linux too.
+import "../../src/claude.simp";
+import "../../src/runner.simp";
+import "../../src/failures.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn parse_lines(text: str) -> RunResult {
+    let mut r = run_result_empty();
+    r.program = kind_claude();
+    let (lines, _se) = str_split(text, "\n");
+    for (i in 0..len(lines)) { r = run_take_line(r, lines[i]); }
+    return r;
+}
+
+fn show(name: str, exit_code: int) -> RunResult {
+    let (text, e) = read_file("tests/fixtures/claude/" + name + ".ndjson");
+    if (e != ok) { print(name + ": " + e.msg); return run_result_empty(); }
+    let mut r = parse_lines(text);
+    r.exit_code = exit_code;
+    print(name + ": outcome " + r.outcome + ", kind " + failure_kind(r) + ", turns " + str(r.turns) + ", tools " + str(r.tool_calls) + "/" + str(r.tools_ended) +
+        ", tokens " + str(r.tokens_in) + "/" + str(r.cache_read) + "/" + str(r.tokens_out) + ", " + str(r.duration_ms) + " ms, stop " + r.stop_reason +
+        ", session " + r.session + ", version " + r.cc_version);
+    print("  final [" + r.final_text + "] last [" + r.last_text + "] error [" + r.error_text + "] run error [" + r.run_error + "] open [" + r.open_tools + "]");
+    return r;
+}
+
+fn kind_of(text: str) -> str {
+    let mut r = run_result_empty();
+    r.program = kind_claude();
+    r.session = "s";
+    r.exit_code = 1;
+    r.error_text = text;
+    return failure_kind(r);
+}
+
+fn main() -> int {
+    let _1 = show("simple", 0);
+    let _2 = show("tools", 0);
+    let _3 = show("cap", 1);
+    let _4 = show("badmodel", 1);
+    let _5 = show("loggedout", 1);
+    let _6 = show("expired", 1);
+    let lim = show("limit", 1);
+    print("limit: paused until " + str(paused_until(lim.run_error + "\n" + lim.error_text, 1798030000000)));
+
+    // stopped before its result: the tokens and turns so far are kept
+    let (text, _e) = read_file("tests/fixtures/claude/tools.ndjson");
+    let (lines, _se) = str_split(text, "\n");
+    let mut some = list str;
+    for (i in 0..7) { push(some, lines[i]); }
+    let cut = parse_lines(str_join(some, "\n"));
+    print("cut off: outcome " + cut.outcome + ", turns " + str(cut.turns) + ", tools " + str(cut.tool_calls) + "/" + str(cut.tools_ended) + ", tokens " + str(cut.tokens_in) + "/" + str(cut.tokens_out) + ", session [" + cut.session + "]");
+
+    let call = "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\"},{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Read\"}]}}\n";
+    let ends = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":[{\"type\":\"text\",\"text\":\"cat: /x: Operation not permitted\"}]},{\"type\":\"tool_result\",\"tool_use_id\":\"t9\",\"content\":\"fine\"}]}}\n";
+    let b = parse_lines(call + ends);
+    print("refused: " + str(b.blocked) + " [" + str_trim(b.blocked_what) + "], tools " + str(b.tool_calls) + "/" + str(b.tools_ended) + ", open [" + str_replace(b.open_tools, "\n", "|") + "]");
+    let sub = parse_lines("{\"type\":\"assistant\",\"parent_tool_use_id\":\"t1\",\"message\":{\"id\":\"m2\",\"content\":[{\"type\":\"text\",\"text\":\"a subagent\"},{\"type\":\"tool_use\",\"id\":\"t3\",\"name\":\"Bash\"}]}}");
+    print("subagent: turns " + str(sub.turns) + ", tools " + str(sub.tool_calls) + ", last [" + sub.last_text + "]");
+
+    let ev = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":1798041000";
+    let res = "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"s\",\"errors\":[\"one\",\"two\"]}";
+    print("limit then allowed: [" + parse_lines(ev + "}}\n{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\"}}\n" + res).run_error + "]");
+    print("limit, paying past it: [" + parse_lines(ev + ",\"isUsingOverage\":true}}\n" + res).run_error + "]");
+    print("errors list: [" + parse_lines(res).error_text + "]");
+
+    let junk = parse_lines("not json\n{broken\n[1]\n{\"type\":\"assistant\"}\n{\"type\":\"assistant\",\"message\":\"x\"}\n{\"type\":\"user\",\"message\":{\"content\":\"text\"}}\n" +
+        "{\"type\":\"assistant\",\"message\":{\"content\":[1,\"x\",null]}}\n{\"type\":\"rate_limit_event\"}\n{\"type\":\"result\",\"session_id\":7,\"usage\":3,\"errors\":\"x\"}");
+    print("junk: outcome " + junk.outcome + ", turns " + str(junk.turns) + ", session [" + junk.session + "]");
+
+    print("weekly limit: " + kind_of("You've hit your weekly limit · resets Mon 12:00am"));
+    print("opus limit: " + kind_of("You've hit your Opus limit · resets 3:45pm"));
+    print("login expired: " + kind_of("Login expired · Please run /login"));
+    print("revoked: " + kind_of("Please run /login · API Error: 401 OAuth access token has been revoked"));
+    print("throttled: " + kind_of("API Error: Server is temporarily limiting requests (not your usage limit)"));
+    print("overloaded: " + kind_of("API Error: Repeated 529 Overloaded errors. The API is at capacity"));
+    print("server error: " + kind_of("API Error: 500 Internal server error."));
+    print("no network: " + kind_of("API Error: Unable to connect to API (ENOTFOUND)"));
+    print("too long: " + kind_of("Prompt is too long"));
+
+    print("reads, app: " + claude_reads("/a/versions/2.1@x/claude.app/Contents/MacOS/claude"));
+    print("reads, file: " + claude_reads("/opt/homebrew/lib/claude-code/claude"));
+    print("reads, lookalike: " + claude_reads("/a/Contents/MacOS/claude"));
+    print("logged in: " + str(logged_in("claude", "{\"loggedIn\": true}", 0)) + " " + str(logged_in("claude", "{\"loggedIn\": false}", 1)) + " " +
+        str(logged_in("claude", "{\"loggedIn\": \"true\"}", 0)) + " " + str(logged_in("claude", "loggedIn: true", 0)) + " " + str(logged_in("command-code", "Authentication verified", 0)));
+    print("models: " + kind_model("claude", "", "default") + ", " + kind_model("claude", "opus", "default") + ", " + kind_model("claude", "claude-opus-5-6", "default") + ", " + kind_model("command-code", "", "default") + ", " + kind_model("command-code", "x/y", "default"));
+    let mut o = run_opts();
+    o.model = "opus";
+    o.effort = "xhigh";
+    o.resume = "s1";
+    print("command: " + str_join(claude_run_cmd("/x/claude", "--help me", o), " "));
+    return 0;
+}

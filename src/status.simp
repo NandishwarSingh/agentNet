@@ -14,6 +14,7 @@ import "../.toolchain/simple/lib/time.simp";
 import "cli.simp";
 import "tasks.simp";
 import "workers.simp";
+import "claude.simp";
 import "settings.simp";
 import "service.simp";
 import "procs.simp";
@@ -134,18 +135,19 @@ struct WorkerLine {
     paused_until: int,
     model: str,
     effort: str,
+    kind: str,
 }
 
 fn status_workers(db: Db) -> (list WorkerLine, error) {
     let mut out = list WorkerLine;
-    let (st, pe) = db_prepare(db, "SELECT name, state, paused_until, model, effort FROM workers ORDER BY name");
+    let (st, pe) = db_prepare(db, "SELECT name, state, paused_until, model, effort, kind FROM workers ORDER BY name");
     if (pe != ok) { return out, pe; }
     while (true) {
         let (rc, se) = step(st);
         if (se != ok) { let _f = finalize(st); return out, se; }
         if (rc != sqlite_step_row()) { break; }
         push(out, WorkerLine { name: column_text(st, 0), state: column_text(st, 1), paused_until: column_int(st, 2),
-            model: column_text(st, 3), effort: column_text(st, 4) });
+            model: column_text(st, 3), effort: column_text(st, 4), kind: column_text(st, 5) });
     }
     let _f = finalize(st);
     return out, ok;
@@ -218,7 +220,7 @@ fn status_text(db: Db, now: int, service: int, boss: int) -> (str, error) {
         let mut state = w.state;
         if (state == "paused" && w.paused_until > 0) { state = "paused " + until_text(w.paused_until, now); }
         let mut task = "-";
-        let mut model = model_text(w.model, w.effort);
+        let mut model = model_text(kind_model(w.kind, w.model, ""), w.effort);
         let mut found = false;
         for (k in 0..len(running)) {
             let t = running[k];
@@ -230,7 +232,7 @@ fn status_text(db: Db, now: int, service: int, boss: int) -> (str, error) {
                 if (t.model != "") { m = t.model; }
                 let mut e = w.effort;
                 if (t.effort != "") { e = t.effort; }
-                model = model_text(m, e);
+                model = model_text(kind_model(w.kind, m, ""), e);
             }
         }
         push(cells, w.name);

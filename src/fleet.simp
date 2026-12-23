@@ -54,7 +54,7 @@ fn fleet_remove(name: str, purge: bool) -> (str, error) {
             gone = !still;
         }
         if (!gone) { let _c = db_close(db); return "", fail("the service didn't take task " + str(t.id) + " off " + name + " within 60 s"); }
-        unpin_tasks(db, name);
+        unpin_tasks(db, w);
         note = "its task " + str(t.id) + " went back to the queue with its partial work";
     } else {
         // no service: nothing is running it; keep what the workspace holds
@@ -66,7 +66,7 @@ fn fleet_remove(name: str, purge: bool) -> (str, error) {
         let (_rc, de) = step(st);
         let _f = finalize(st);
         if (de != ok) { let _c = db_close(db); return "", de; }
-        unpin_tasks(db, name);
+        unpin_tasks(db, w);
         note = "task " + str(t.id) + " went back to the queue with its partial work";
     }
     let _c = db_close(db);

@@ -1,0 +1,32 @@
+#!/bin/sh
+# A stand-in for Claude Code. It replays recordings of the real thing from
+# $HOME/claude-fixtures, chosen by fake:<name> in the prompt (the last one
+# wins: a boss's answer comes after the instructions), and keeps its
+# arguments and environment in $HOME for a test to check. Logged in once
+# $HOME/claude-logged-in exists.
+if [ "$1 $2" = "auth status" ]; then
+    if [ -f "$HOME/claude-logged-in" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'; exit 0; fi
+    echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
+fi
+if [ "$1 $2" = "auth login" ]; then echo "fake login"; touch "$HOME/claude-logged-in"; exit 0; fi
+printf '%s\n' "$@" > "$HOME/claude-args"
+env > "$HOME/claude-env"
+f="$HOME/claude-fixtures"
+for prompt in "$@"; do :; done
+case "$prompt" in *fake:*) prompt=$(printf '%s' "$prompt" | grep -o 'fake:[a-z]*' | tail -1 | cut -d: -f2) ;; esac
+case "$prompt" in
+    simple*) cat "$f/simple.ndjson" ;;
+    good*) echo "good" >> README.md; mkdir -p .claude; echo '{}' > .claude/settings.local.json; pwd > "$HOME/last-cwd"; cat "$f/tools.ndjson" ;;
+    followup*) if grep -q good README.md; then echo "followup-saw-previous" >> README.md; else echo "followup-fresh" >> README.md; fi
+               cat "$f/simple.ndjson" ;;
+    cap*) cat "$f/cap.ndjson"; exit 1 ;;
+    badmodel*) cat "$f/badmodel.ndjson"; exit 1 ;;
+    loggedout*) # logged out until someone logs it in again
+                if [ -f "$HOME/claude-logged-in" ]; then echo "back" >> README.md; cat "$f/simple.ndjson"; exit 0; fi
+                cat "$f/loggedout.ndjson"; exit 1 ;;
+    expired*) cat "$f/expired.ndjson"; exit 1 ;;
+    limit*) # the plan's session limit, ending 2 hours from now
+            sed "s/1798041000/$(( $(date +%s) + 7200 ))/" "$f/limit.ndjson"; exit 1 ;;
+    hang*) head -1 "$f/simple.ndjson"; sleep 60 ;;
+    *) echo "fake claude: no recording for: $prompt" >&2; exit 2 ;;
+esac

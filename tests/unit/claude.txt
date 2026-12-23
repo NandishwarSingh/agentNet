@@ -1,0 +1,37 @@
+simple: outcome done, kind ok, turns 1, tools 0/0, tokens 17630/9624/4, 964 ms, stop end_turn, session claude-session-1, version 2.1.354
+  final [ok] last [ok] error [] run error [] open []
+tools: outcome done, kind ok, turns 3, tools 3/3, tokens 51644/43213/401, 4699 ms, stop end_turn, session claude-session-2, version 2.1.357
+  final [done] last [done] error [] run error [] open []
+cap: outcome max-turns, kind failed, turns 1, tools 1/1, tokens 16887/9157/106, 1957 ms, stop tool_use, session claude-session-3, version 2.1.357
+  final [] last [] error [Reached maximum number of turns (1)] run error [] open []
+badmodel: outcome failed, kind failed, turns 0, tools 0/0, tokens 0/0/0, 1447 ms, stop stop_sequence, session claude-session-4, version 2.1.357
+  final [] last [] error [There's an issue with the selected model (no-such-model). It may not exist or you may not have access to it. Run --model to pick a different model.] run error [] open []
+loggedout: outcome failed, kind login, turns 0, tools 0/0, tokens 0/0/0, 16 ms, stop stop_sequence, session claude-session-5, version 2.1.357
+  final [] last [] error [Not logged in · Please run /login] run error [] open []
+expired: outcome failed, kind login, turns 0, tools 0/0, tokens 0/0/0, 2097 ms, stop stop_sequence, session claude-session-6, version 2.1.357
+  final [] last [] error [Failed to authenticate: OAuth session expired and could not be refreshed] run error [] open []
+limit: outcome failed, kind quota, turns 0, tools 0/0, tokens 0/0/0, 1447 ms, stop stop_sequence, session claude-session-7, version 2.1.357
+  final [] last [] error [You've hit your session limit · resets 3:45pm] run error [limit resets at 2026-12-23T15:50:00.000Z] open []
+limit: paused until 1798041001000
+cut off: outcome failed, turns 2, tools 2/1, tokens 34060/18, session []
+refused: 1 [Read: cat: /x: Operation not permitted], tools 2/2, open [|t1 Bash]
+subagent: turns 0, tools 1, last []
+limit then allowed: []
+limit, paying past it: []
+errors list: [one; two]
+junk: outcome failed, turns 0, session []
+weekly limit: quota
+opus limit: quota
+login expired: login
+revoked: login
+throttled: connection
+overloaded: connection
+server error: connection
+no network: connection
+too long: failed
+reads, app: /a/versions/2.1@x/claude.app
+reads, file: /opt/homebrew/lib/claude-code/claude
+reads, lookalike: /a/Contents/MacOS/claude
+logged in: true false false false true
+models: claude, claude opus, claude-opus-5-6, default, x/y
+command: /x/claude -p --output-format stream-json --verbose --max-turns 100 --dangerously-skip-permissions --strict-mcp-config --setting-sources project --model opus --effort xhigh --resume s1 -- --help me

@@ -31,7 +31,7 @@ without a decision: when its run ends with a message starting with
 until it's answered.
 
 A task is `running` from the moment a worker claims it: while its workspace
-is made, while Command Code works, and while its changes are collected. The
+is made, while the worker's program works, and while its changes are collected. The
 service watches all three without waiting for any of them, so a big clone
 doesn't hold up the other workers.
 
@@ -41,12 +41,16 @@ cancelled, and the worker is free for the next task.
 
 ## Claiming
 
-The service loops about twice a second. Each idle worker in the `ready` state
-takes the oldest queued task that is either for any worker or pinned to it
-(`--worker`), as long as fewer than `max-workers` tasks are running (4 unless you
-`agentNet set max-workers N`, from 1 to 64). A task waiting out a retry delay
-isn't claimed until the delay is over. Workers that are `needs-login`,
-`paused` or being removed get nothing.
+The service loops about twice a second. Tasks that don't name a worker go to
+Command Code workers. A Claude Code worker takes only tasks pinned to it
+(`--worker`, or `worker` in `task_create`); if there are no Command Code
+workers at all, it takes any task. Each idle worker in the `ready` state takes
+the oldest queued task that fits, as long as fewer than `max-workers` tasks
+are running (4 unless you `agentNet set max-workers N`, from 1 to 64). A task
+waiting out a retry delay isn't claimed until the delay is over. Workers that
+are `needs-login`, `paused` or being removed get nothing. When a task meant for
+a Claude worker goes to another worker, its model setting is dropped, since the
+names differ.
 
 ## The workspace
 
@@ -56,15 +60,24 @@ the `origin` remote removed. The clone runs inside the worker's sandbox, which
 may read the source repo for that one command only; while the worker runs, it
 can't read your repo at all.
 
-Command Code is started headless in that folder:
+The worker's program is started headless in that folder. Command Code:
 
 ```sh
 command-code -p "<prompt>" --output-format json --max-turns 100 --skip-onboarding --yolo [--model M] [--effort E] [--resume SESSION]
 ```
 
+Claude Code:
+
+```sh
+claude -p --output-format stream-json --verbose --max-turns 100 --dangerously-skip-permissions --strict-mcp-config --setting-sources project [--model M] [--effort E] [--resume SESSION] -- "<prompt>"
+```
+
 The model and effort are the task's if it has them, otherwise the worker's,
-otherwise Command Code's default. The prompt is built in `task_prompt`
-(src/workspace.simp):
+otherwise the program's default. On a Claude Code worker `--model` takes
+Claude's names: `opus`, `sonnet`, `haiku`, or a full model id. The
+`fallback-models` setting is only for Command Code. The sandbox is what limits
+Claude Code, as with Command Code's `--yolo`. The prompt is built in
+`task_prompt` (src/workspace.simp):
 
 ```text
 You are working in a git repository at <workspace>, checked out at commit <base>.
@@ -125,12 +138,17 @@ Some failures are handled without the boss:
 - A lost connection or a crash is retried on the count for its own kind, so
   three lost connections don't use up a task's crash retries. An answer from
   the boss starts the counts over.
-- A usage limit pauses the worker until the reset time Command Code gives,
+- A usage limit pauses the worker until the reset time the program reports,
   and another one continues the task. While the pause has more than an hour to
   go, queued tasks meant for that worker go to any worker that's ready.
+- If a Claude Code worker is logged out or its login ran out, it goes back to
+  `needs-login`, the boss gets a worker-down event saying to run
+  `agentNet login <name>`, and the task goes back to the queue. A task this
+  happens to twice fails.
 - A model that isn't in the worker's plan: the task goes on with the next
   model in the `fallback-models` setting, then the worker's own, and fails
-  when each has been refused. `agentNet logs` and the service log say which.
+  when each has been refused. That setting is only for Command Code.
+  `agentNet logs` and the service log say which.
 - A run that goes 5 minutes without using a tool is only thinking, which one
   endless turn can do for the whole run. The boss gets a stalled line, and at 8
   minutes the run is stopped and started again in the same workspace, told to
@@ -138,7 +156,7 @@ Some failures are handled without the boss:
   running, a long test say, isn't a stall.
 - A run that hits its 30 minutes is continued once by another run, from its
   changes. The second time, the task fails.
-- When the workspace can't be made or Command Code can't start, the worker is
+- When the workspace can't be made or the worker's program can't start, the worker is
   taken to be broken: it's paused for 30 minutes, the boss gets a worker-down
   line, and the task goes to another worker. If the task can't be started a
   second time either, it fails. A task whose repo or base commit is gone
@@ -169,7 +187,7 @@ most 300 characters, with control characters replaced by spaces.
 failed or needs-input task back in the queue with the text attached:
 
 - If the worker that ran it is still there, the task is pinned to it, and it
-  resumes the same Command Code session (`--resume`) in the workspace it
+  resumes the same session (`--resume`) in the workspace it
   left. Its prompt is "The boss read what you did on this task and replied:"
   followed by your text.
 - Otherwise any worker takes it: a fresh clone, with the earlier changes
@@ -202,7 +220,7 @@ with `partial.diff` applied and the handoff note in its prompt.
 |---|---|
 | Runs at once | `max-workers`, 4 by default |
 | Turns per run | 100 |
-| One Command Code run | 30 minutes, continued once |
+| One worker run | 30 minutes, continued once |
 | Thinking without using a tool | 5 minutes to the boss's warning, 8 to a restart |
 | Making the workspace | 10 minutes |
 | Setting up the check | 10 minutes |

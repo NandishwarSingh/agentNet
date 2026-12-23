@@ -23,6 +23,7 @@ import "db.simp";
 import "paths.simp";
 import "tasks.simp";
 import "workers.simp";
+import "claude.simp";
 import "runner.simp";
 import "workspace.simp";
 import "verify.simp";
@@ -131,12 +132,13 @@ fn begin_checks(db: Db, dir: str, verifies_in: list Verify) -> list Verify {
     return verifies;
 }
 
-// A worker added without a login stays needs-login until Command Code is
-// logged in inside its sandbox. The service checks one such worker at a
-// time, taking turns, with `command-code status` run as a job so the loop
-// never waits on it.
+// A worker without a login stays needs-login until its program is logged in
+// inside its sandbox. The service checks one such worker at a time, taking
+// turns, with `command-code status` or `claude auth status` run as a job so
+// the loop never waits on it.
 struct LoginCheck {
     worker: str,
+    kind: str,
     job: Job,
     running: bool,
     next_at: int,   // unix ms of the next check
@@ -144,7 +146,7 @@ struct LoginCheck {
 }
 
 fn login_check_none() -> LoginCheck {
-    return LoginCheck { worker: "", job: job_none(), running: false, next_at: 0, last: "" };
+    return LoginCheck { worker: "", kind: "", job: job_none(), running: false, next_at: 0, last: "" };
 }
 
 fn login_check_ms() -> int { return env_int("AGENTNET_LOGIN_CHECK_MS", 15000); }
@@ -165,15 +167,15 @@ fn login_check_start(db: Db, dir: str, lc_in: LoginCheck) -> LoginCheck {
     }
     if (pick < 0) { return lc; }
     let w = ws[pick];
-    let mut cmd = list str;
-    push(cmd, "command-code");
-    push(cmd, "status");
-    let (j, je) = job_start(w.sandbox, w.port_lo, w.name, list str, cmd, 30000);
+    lc.last = w.name;
+    let (p, pe) = program_for(w.kind, w.sandbox);
+    if (pe != ok) { slog(dir, "login check on " + w.name + ": " + pe.msg); return lc; }
+    let (j, je) = job_start_env(w.sandbox, w.port_lo, p.reads, program_env(p, w.name, w.sandbox, w.port_lo), login_status_cmd(w.kind, p), 30000);
     if (je != ok) { slog(dir, "login check on " + w.name + ": " + je.msg); return lc; }
     lc.worker = w.name;
+    lc.kind = w.kind;
     lc.job = j;
     lc.running = true;
-    lc.last = w.name;
     return lc;
 }
 
@@ -182,13 +184,13 @@ fn login_check_end(db: Db, dir: str, lc_in: LoginCheck) -> LoginCheck {
     let (j, code) = job_finish(lc.job);
     lc.job = job_none();
     lc.running = false;
-    if (code == 0 && str_contains(j.out, "Authentication verified")) {
+    if (logged_in(lc.kind, j.out, code)) {
         let (st, pe) = db_prepare(db, "UPDATE workers SET state = 'ready' WHERE name = ? AND state = 'needs-login'");
         if (pe == ok) {
             let _b = bind_text(st, 1, lc.worker);
             let (_rc, _se) = step(st);
             let _f = finalize(st);
-            if (db_changes(db) > 0) { slog(dir, "worker " + lc.worker + " is logged in to Command Code: ready"); }
+            if (db_changes(db) > 0) { slog(dir, "worker " + lc.worker + " is logged in to " + kind_name(lc.kind) + ": ready"); }
         }
     }
     return lc;
@@ -207,8 +209,11 @@ fn unpause(db: Db, dir: str) {
 // Queued tasks meant for a worker that's paused for over an hour, usually
 // by a weekly limit, go to any worker, as long as another one is ready.
 fn free_stuck_tasks(db: Db, dir: str) {
-    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE state = 'queued' AND want_worker IN " +
-        "(SELECT name FROM workers WHERE state = 'paused' AND paused_until > ?) AND EXISTS (SELECT 1 FROM workers WHERE state = 'ready')");
+    // a model chosen for a Claude Code worker means nothing to the others
+    let claudes = "want_worker IN (SELECT name FROM workers WHERE kind = 'claude')";
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '', model = CASE WHEN " + claudes + " THEN '' ELSE model END, " +
+        "effort = CASE WHEN " + claudes + " THEN '' ELSE effort END WHERE state = 'queued' AND want_worker IN " +
+        "(SELECT name FROM workers WHERE state = 'paused' AND paused_until > ?) AND EXISTS (SELECT 1 FROM workers WHERE state = 'ready' AND kind != 'claude')");
     if (pe != ok) { return; }
     let _b = bind_int(st, 1, unix_ms() + 3600000);
     let (_rc, se) = step(st);

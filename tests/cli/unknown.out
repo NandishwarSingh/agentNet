@@ -3,8 +3,9 @@ usage: agentNet <command> [arguments]
 
   up [--no-boss]        start the service, then the boss (Claude Code) here
   down                  stop the service, the boss and every worker
-  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
+  add <name> [--kind command-code|claude] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                         add a worker (and log it in), or adopt a sandbox
+  login <name>          log a worker in, for the first time or again
   rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
   ls                    workers, their state, test ports, model and sandbox
   run <name> "<prompt>" [--max-turns N] [--timeout S]

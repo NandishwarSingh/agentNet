@@ -60,6 +60,7 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-22: First step built by agentNet's own workers: C4, as task 2. Running the sandbox-free tests inside a worker's sandbox first found a Simple bug (is_dir needed read permission, so mkdir_p failed in any sandbox), fixed in simple-lang 8147508.
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 - 2026-12-22: C5's load check is for 3 workers instead of 4. There are three Command Code logins, and three real workers peaked at a load of 3.41 on 10 cores.
+- 2026-12-23: A worker can run Claude Code as well as Command Code. It runs the copy installed on the Mac, read-only, rather than one per worker, and takes only the tasks that name it while there are Command Code workers, so its plan goes to the work the boss picks. Its login is the worker's own and never the user's; agentNet doesn't move a task to another Claude account when one reaches its limit.
 
 ## Phases
 
@@ -162,5 +163,6 @@ Exit: the chaos run in the gate, with each task's end state in C6's status.
 | D15 | A model outside the plan is swapped | A task whose model isn't in the worker's plan goes on with the next one in the `fallback-models` setting instead of failing, and fails with the reason when none is left; tests replay the real error | 1 h | done 2026-12-22: tests/scenarios/plan-limits.sh; six models on a limited plan gave the same weekly limit, so the fallback is for models the plan leaves out, not for limits | core | |
 | D16 | A worker that only thinks is noticed | A run that uses no tool for 5 minutes is reported to the boss and started again once with what it wrote; a long tool isn't taken for a stall; a test replays it | 2 h | done 2026-12-22: tests/regressions/stalls.sh; on a real task one thought of 64,000 tokens had used half a run and written nothing. The run is started afresh because Command Code couldn't resume a conversation stopped in its first thought | core | |
 | D17 | Running out of time isn't the end of a task | A run that hits its time limit is continued once from its changes, and a stopped run's tokens are counted; a test covers both | 1 h | done 2026-12-22: tests/regressions/stalls.sh; two real tasks had been failed at 30 minutes with 0 tokens recorded and most of the work written | core | |
+| D18 | Claude Code workers | `agentNet add c1 --kind claude` adds a worker that runs Claude Code in its own sandbox under its own login; it takes the tasks that name it, its limits and a lost login are handled without the boss, and its account's connectors are off; a scenario test with a fake claude and one real task show it | 4 h | in progress: src/claude.simp and tests/scenarios/claude.sh (29 checks against recordings of real runs); the real task waits for the worker's login | core, security | |
 
 Exit: the gate above, with the measured numbers in D5's status.

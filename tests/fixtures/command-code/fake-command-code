@@ -98,6 +98,7 @@ case "$prompt" in
                    echo '{"type":"event","event":{"type":"message_end","content":[{"type":"text","text":"Halfway: README changed, tests next."}]}}'
                    sleep 60
                fi ;;
+    limit*) echo "limit-done-by-$AGENTNET_WORKER" >> README.md; cat "$f/simple.ndjson" ;;
     bad*) echo "bad" >> README.md; cat "$f/simple.ndjson" ;;
     readsrc*) cat "$(cat "$HOME/source-path")/README.md" > "$HOME/read-source.out" 2>&1 && echo read > "$HOME/read-source.result" || echo denied > "$HOME/read-source.result"
               cat "$f/simple.ndjson" ;;

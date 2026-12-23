@@ -78,7 +78,7 @@ seen_by_workers() {
 }
 cc_path=$(command -v command-code 2> /dev/null || true)
 if [ -z "$cc_path" ] && ! seen_by_workers command-code; then
-    warn "command-code isn't on PATH. Command Code is what agentNet's workers run; install it (the command-code npm package, Node 22 or newer) before adding a worker."
+    warn "command-code isn't on PATH. Command Code is what a Command Code worker runs; install it (the command-code npm package, Node 22 or newer) before adding one."
 elif ! seen_by_workers command-code; then
     warn "command-code is at $cc_path, which a worker's sandbox can't see. Install it with a Node in /opt/homebrew or /usr/local, for example /opt/homebrew/bin/npm install -g command-code."
 elif ! seen_by_workers node; then
@@ -89,7 +89,7 @@ fi
 if command -v claude > /dev/null 2>&1; then
     say "  claude: ok"
 else
-    warn "claude isn't on PATH. Claude Code is the boss that agentNet up starts in your terminal; without it, agentNet up --no-boss runs the service alone and you queue tasks by hand."
+    warn "claude isn't on PATH. Claude Code is the boss that agentNet up starts in your terminal, and what a Claude Code worker runs; without it, agentNet up --no-boss runs the service alone and you queue tasks by hand."
 fi
 
 ref=$(tr -d ' \n' < toolchain/simple.ref)
@@ -131,6 +131,8 @@ Next steps (the README walks through each one):
      or make a new one and log it in once (the README has the extra
      step a new worker needs for now):
        agentNet add w1
+     For a Claude Code worker instead:
+       agentNet add w1 --kind claude
 
   2. From the repository you want to work on, start the service and the
      boss (Claude Code) in this terminal:

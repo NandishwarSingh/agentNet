@@ -1,0 +1,320 @@
+// Claude Code as the program a worker runs, next to Command Code.
+//
+// It runs the Claude Code installed on this Mac: the worker's sandbox may
+// read that one program and nothing else of the user's. Its login is the
+// worker's own. The sandbox can't reach the keychain, where the user's own
+// login is, so Claude Code keeps the worker's in ~/.claude/.credentials.json
+// of the worker's home.
+//
+// claude -p --output-format stream-json --verbose prints one JSON object
+// per line: a "system" init line, "assistant" and "user" messages as they
+// come, a "rate_limit_event" now and then, and one "result" at the end.
+// Errors are in the result too, with is_error true: the exit code is 1 for
+// all of them, and stderr is mostly empty.
+
+import "../.toolchain/simple/lib/json.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "runner.simp";
+import "sandbox.simp";
+
+fn kind_command_code() -> str { return "command-code"; }
+fn kind_claude() -> str { return "claude"; }
+
+fn valid_kind(kind: str) -> bool { return kind == kind_command_code() || kind == kind_claude(); }
+
+fn kind_name(kind: str) -> str {
+    if (kind == kind_claude()) { return "Claude Code"; }
+    return "Command Code";
+}
+
+// A worker's model for a list: the names of the two programs' models
+// differ, so a Claude worker's says so.
+fn kind_model(kind: str, model: str, unset: str) -> str {
+    if (kind != kind_claude()) {
+        if (model == "") { return unset; }
+        return model;
+    }
+    if (model == "") { return "claude"; }
+    if (str_starts_with(model, "claude")) { return model; }
+    return "claude " + model;
+}
+
+// The program a kind of worker runs: what to start, the paths outside the
+// worker's home it has to read, and variables on top of box_env's.
+struct Program {
+    exe: str,
+    reads: list str,
+    env: list str,
+}
+
+// The one path to open up for a Claude Code at `exe` (a real path): the
+// app it's in, or the file itself.
+fn claude_reads(exe: str) -> str {
+    let inside = "/Contents/MacOS/claude";
+    if (str_ends_with(exe, ".app" + inside)) { return substr(exe, 0, len(exe) - len(inside)); }
+    return exe;
+}
+
+// The installed Claude Code, as a real path: the first claude on PATH, then
+// in the usual folders.
+fn claude_exe() -> (str, error) {
+    let (path, _hp) = env("PATH");
+    let (home, _hh) = env("HOME");
+    let (dirs0, _se) = str_split(path, ":");
+    let mut dirs = dirs0;
+    push(dirs, home + "/.local/bin");
+    push(dirs, "/opt/homebrew/bin");
+    push(dirs, "/usr/local/bin");
+    for (i in 0..len(dirs)) {
+        if (!str_starts_with(dirs[i], "/")) { continue; }
+        let c = dirs[i] + "/claude";
+        if (path_exists(c)) {
+            let (real, re) = real_path(c);
+            if (re == ok) { return real, ok; }
+        }
+    }
+    return "", fail("Claude Code isn't installed: there's no claude on PATH, in ~/.local/bin or in /opt/homebrew/bin");
+}
+
+fn claude_env(home: str) -> list str {
+    let mut e = list str;
+    // its default, /tmp, is outside the sandbox
+    push(e, "CLAUDE_CODE_TMPDIR=" + home + "/.tmp");
+    // the user's own Claude Code updates the program
+    push(e, "DISABLE_AUTOUPDATER=1");
+    push(e, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1");
+    // the account's connectors (mail, files) are no business of a worker's
+    push(e, "ENABLE_CLAUDEAI_MCP_SERVERS=false");
+    // nothing carried over from one task to the next
+    push(e, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1");
+    // a run ends when its work does: nothing left waiting in the background
+    push(e, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1");
+    push(e, "CLAUDE_CODE_DISABLE_CRON=1");
+    return e;
+}
+
+fn program_for(kind: str, home: str) -> (Program, error) {
+    let mut p = Program { exe: "command-code", reads: list str, env: list str };
+    if (kind != kind_claude()) { return p, ok; }
+    let (exe, e) = claude_exe();
+    if (e != ok) { return p, e; }
+    p.exe = exe;
+    push(p.reads, claude_reads(exe));
+    p.env = claude_env(home);
+    return p, ok;
+}
+
+// box_env plus the program's own variables.
+fn program_env(p: Program, name: str, home: str, port_lo: int) -> list str {
+    let mut e = box_env(name, home, port_lo);
+    for (i in 0..len(p.env)) { push(e, p.env[i]); }
+    return e;
+}
+
+// The command that logs the worker in on the user's terminal. Claude Code's
+// then says which account it is: the browser may be signed in to another.
+fn login_cmd(kind: str, p: Program) -> list str {
+    let mut c = list str;
+    if (kind != kind_claude()) { push(c, p.exe); push(c, "login"); return c; }
+    push(c, "/bin/sh");
+    push(c, "-c");
+    push(c, "\"$1\" auth login --claudeai && \"$1\" auth status --text");
+    push(c, "sh");
+    push(c, p.exe);
+    return c;
+}
+
+fn login_status_cmd(kind: str, p: Program) -> list str {
+    let mut c = list str;
+    push(c, p.exe);
+    if (kind == kind_claude()) { push(c, "auth"); }
+    push(c, "status");
+    return c;
+}
+
+// Whether what login_status_cmd printed says the worker is logged in.
+fn logged_in(kind: str, out: str, code: int) -> bool {
+    if (code != 0) { return false; }
+    if (kind != kind_claude()) { return str_contains(out, "Authentication verified"); }
+    let (nodes, root, pe) = json_parse(out);
+    if (pe != ok || json_kind(nodes, root) != json_kind_object()) { return false; }
+    return json_flag(nodes, root, "loggedIn");
+}
+
+// `claude -p` for one prompt. The settings, hooks and memory in the
+// worker's home are left out (--setting-sources): an earlier task could have
+// written them. So are the MCP servers a repo configures.
+fn claude_run_cmd(exe: str, prompt: str, o: RunOpts) -> list str {
+    let mut cmd = list str;
+    push(cmd, exe);
+    push(cmd, "-p");
+    push(cmd, "--output-format");
+    push(cmd, "stream-json");
+    push(cmd, "--verbose");
+    push(cmd, "--max-turns");
+    push(cmd, str(o.max_turns));
+    push(cmd, "--dangerously-skip-permissions");
+    push(cmd, "--strict-mcp-config");
+    push(cmd, "--setting-sources");
+    push(cmd, "project");
+    if (o.model != "") { push(cmd, "--model"); push(cmd, o.model); }
+    if (o.effort != "") { push(cmd, "--effort"); push(cmd, o.effort); }
+    if (o.resume != "") { push(cmd, "--resume"); push(cmd, o.resume); }
+    push(cmd, "--");
+    push(cmd, prompt);
+    return cmd;
+}
+
+fn json_flag(nodes: list JsonNode, obj: int, key: str) -> bool {
+    let k = json_get_key(nodes, obj, key);
+    return k >= 0 && json_kind(nodes, k) == json_kind_bool() && json_bool_val(nodes, k);
+}
+
+// The object at `key`, or -1.
+fn json_object(nodes: list JsonNode, obj: int, key: str) -> int {
+    let k = json_get_key(nodes, obj, key);
+    if (k < 0 || json_kind(nodes, k) != json_kind_object()) { return -1; }
+    return k;
+}
+
+// The array at `key`, or -1.
+fn json_array(nodes: list JsonNode, obj: int, key: str) -> int {
+    let k = json_get_key(nodes, obj, key);
+    if (k < 0 || json_kind(nodes, k) != json_kind_array()) { return -1; }
+    return k;
+}
+
+// Everything the model read: Claude counts what came from the cache, and
+// what went into it, apart from the rest.
+fn claude_tokens_in(nodes: list JsonNode, usage: int) -> int {
+    return json_int(nodes, usage, "input_tokens") + json_int(nodes, usage, "cache_creation_input_tokens") +
+        json_int(nodes, usage, "cache_read_input_tokens");
+}
+
+// A tool result's text: a string, or a list with text parts.
+fn claude_result_text(nodes: list JsonNode, block: int) -> str {
+    let c = json_array(nodes, block, "content");
+    if (c < 0) { return json_text(nodes, block, "content"); }
+    let mut text = "";
+    for (i in 0..json_child_count(nodes, c)) {
+        let part = json_get_index(nodes, c, i);
+        if (json_kind(nodes, part) == json_kind_object()) { text = text + json_text(nodes, part, "text"); }
+    }
+    return text;
+}
+
+// The name of the tool whose call had this id, and the list without it.
+// Open calls are kept as "\n<id> <name>".
+fn claude_tool_done(open: str, id: str) -> (str, str) {
+    let at = str_find(open, "\n" + id + " ");
+    if (id == "" || at < 0) { return "tool", open; }
+    let from = at + len(id) + 2;
+    let mut end = str_find_from(open, "\n", from);
+    if (end < 0) { end = len(open); }
+    return substr(open, from, end), substr(open, 0, at) + substr(open, end, len(open));
+}
+
+fn claude_message(r_in: RunResult, nodes: list JsonNode, root: int, from_model: bool) -> RunResult {
+    let mut r = r_in;
+    let m = json_object(nodes, root, "message");
+    if (m < 0) { return r; }
+    // a subagent's messages name the call that started it
+    let main = json_text(nodes, root, "parent_tool_use_id") == "";
+    let id = json_text(nodes, m, "id");
+    // Claude Code itself reporting an error, which the result has too
+    if (json_text(nodes, m, "model") == "<synthetic>") { return r; }
+    // one message comes as several lines, one per part, with the same id
+    if (from_model && main && id != r.message_id) {
+        r.message_id = id;
+        r.turns = r.turns + 1;
+        let u = json_object(nodes, m, "usage");
+        if (u >= 0) {
+            // added up as it goes, for a run that's stopped before its result
+            r.tokens_in = r.tokens_in + claude_tokens_in(nodes, u);
+            r.tokens_out = r.tokens_out + json_int(nodes, u, "output_tokens");
+            r.cache_read = r.cache_read + json_int(nodes, u, "cache_read_input_tokens");
+        }
+    }
+    let c = json_array(nodes, m, "content");
+    if (c < 0) { return r; }
+    for (i in 0..json_child_count(nodes, c)) {
+        let b = json_get_index(nodes, c, i);
+        if (json_kind(nodes, b) != json_kind_object()) { continue; }
+        let bt = json_text(nodes, b, "type");
+        if (from_model && bt == "text" && main && len(str_trim(json_text(nodes, b, "text"))) > 0) {
+            r.last_text = json_text(nodes, b, "text");
+        }
+        if (from_model && bt == "tool_use") {
+            r.tool_calls = r.tool_calls + 1;
+            r.open_tools = r.open_tools + "\n" + json_text(nodes, b, "id") + " " + str_replace(json_text(nodes, b, "name"), "\n", " ");
+        }
+        if (!from_model && bt == "tool_result") {
+            r.tools_ended = r.tools_ended + 1;
+            let (tool, open) = claude_tool_done(r.open_tools, json_text(nodes, b, "tool_use_id"));
+            r.open_tools = open;
+            r = note_refusals(r, tool, claude_result_text(nodes, b));
+        }
+    }
+    return r;
+}
+
+fn claude_result(r_in: RunResult, nodes: list JsonNode, root: int) -> RunResult {
+    let mut r = r_in;
+    r.session = json_text(nodes, root, "session_id");
+    r.stop_reason = json_text(nodes, root, "stop_reason");
+    r.duration_ms = json_int(nodes, root, "duration_ms");
+    let u = json_object(nodes, root, "usage");
+    if (u >= 0 && claude_tokens_in(nodes, u) > 0) {
+        r.tokens_in = claude_tokens_in(nodes, u);
+        r.tokens_out = json_int(nodes, u, "output_tokens");
+        r.cache_read = json_int(nodes, u, "cache_read_input_tokens");
+    }
+    let sub = json_text(nodes, root, "subtype");
+    let text = json_text(nodes, root, "result");
+    if (sub == "success" && !json_flag(nodes, root, "is_error")) {
+        r.outcome = "done";
+        r.final_text = text;
+        return r;
+    }
+    r.outcome = "failed";
+    if (sub == "error_max_turns") { r.outcome = "max-turns"; }
+    r.error_text = text;
+    let errors = json_array(nodes, root, "errors");
+    if (text == "" && errors >= 0) {
+        let mut all = list str;
+        for (i in 0..json_child_count(nodes, errors)) {
+            let e = json_get_index(nodes, errors, i);
+            if (json_kind(nodes, e) == json_kind_str()) { push(all, json_str_decoded(nodes, e)); }
+        }
+        r.error_text = str_join(all, "; ");
+    }
+    // the message only has a time of day ("resets 3:45pm"); the event before
+    // it has the moment
+    if (r.limit_reset > 0) { r.run_error = "limit resets at " + utc_iso(r.limit_reset); }
+    return r;
+}
+
+// Fold one line of Claude Code's stream into the result so far.
+fn claude_take(r_in: RunResult, nodes: list JsonNode, root: int, kind: str) -> RunResult {
+    let mut r = r_in;
+    if (kind == "assistant") { return claude_message(r, nodes, root, true); }
+    if (kind == "user") { return claude_message(r, nodes, root, false); }
+    if (kind == "result") { return claude_result(r, nodes, root); }
+    if (kind == "system" && json_text(nodes, root, "subtype") == "init") {
+        let v = json_text(nodes, root, "claude_code_version");
+        if (v != "") { r.cc_version = v; }
+    }
+    if (kind == "rate_limit_event") {
+        let info = json_object(nodes, root, "rate_limit_info");
+        if (info < 0) { return r; }
+        r.limit_reset = 0;
+        // past the limit but paying for more isn't stopped
+        if (json_text(nodes, info, "status") == "rejected" && !json_flag(nodes, info, "isUsingOverage")) {
+            r.limit_reset = json_int(nodes, info, "resetsAt") * 1000;
+        }
+    }
+    return r;
+}

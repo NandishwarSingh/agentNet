@@ -29,6 +29,11 @@ fn job_none() -> Job {
 }
 
 fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (Job, error) {
+    let (j, e) = job_start_env(home, port_lo, extra_read, box_env(name, home, port_lo), cmd, limit_ms);
+    return j, e;
+}
+
+fn job_start_env(home: str, port_lo: int, extra_read: list str, vars: list str, cmd: list str, limit_ms: int) -> (Job, error) {
     let mut j = job_none();
     let (sargs, ae) = box_args_reading(home, port_lo, extra_read, cmd);
     if (ae != ok) { return j, ae; }
@@ -39,7 +44,7 @@ fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list
     // the worker's to rearrange
     let cde = change_dir("/");
     if (cde != ok) { return j, cde; }
-    let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, box_env(name, home, port_lo), o);
+    let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, vars, o);
     if (se != ok) { return j, se; }
     let _a = fd_close(p.stdin);
     let _b = fd_close(p.cdp_in);

@@ -1,4 +1,4 @@
-// agentNet: a Claude Code boss and Command Code workers on one Mac.
+// agentNet: a Claude Code boss and its workers on one Mac.
 
 import "cli.simp";
 import "settings_cmds.simp";
@@ -34,6 +34,7 @@ fn main() -> int {
     if (cmd == "mcp") { return cmd_mcp(args); }
     if (cmd == "add") { return cmd_add(args); }
     if (cmd == "exec") { return cmd_exec(args); }
+    if (cmd == "login") { return cmd_login(args); }
     if (cmd == "run") { return cmd_run(args); }
     if (cmd == "task") { return cmd_task(args); }
     if (cmd == "tasks") { return cmd_tasks(args); }

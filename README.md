@@ -2,13 +2,13 @@
 
 agentNet runs a small team of coding agents on one Mac. You talk to one Claude
 Code session. It writes code itself, usually the hard parts, and hands the
-smaller pieces to Command Code workers, each in its own macOS sandbox, then
-reviews and merges what they send back.
+smaller pieces to workers, each in its own macOS sandbox, which run Command
+Code or Claude Code, then reviews and merges what they send back.
 
 That session is called the boss here, though it's more of a coworker who runs
-as you, outside the sandboxes, and speaks for the rest. It reaches agentNet through MCP tools, and workers run Command Code
-headless, so nothing types into terminals or reads screens. Every task gets a
-fresh clone of the repo at a fixed commit, the worker's changes come back as a
+as you, outside the sandboxes, and speaks for the rest. It reaches agentNet
+through MCP tools, and the workers' programs run headless, so nothing types into
+terminals or reads screens. Every task gets a fresh clone of the repo at a fixed commit, the worker's changes come back as a
 diff, and agentNet runs the task's test command on that diff in a separate
 sandbox before the boss looks at it. The boss hears about a task only when its
 check passed or failed, it failed outright, its worker has a question, or a
@@ -34,14 +34,15 @@ flowchart LR
 - The Xcode command line tools (`xcode-select --install`) for git, make and
   the C and C++ compilers. sqlite3 comes with macOS. The first build fetches
   simple-lang from GitHub, so it needs the network.
-- [Command Code](https://commandcode.ai/docs) for the workers, and an account
-  for each worker to log in with. It's the `command-code` npm package and
+- [Command Code](https://commandcode.ai/docs) for Command Code workers, and an
+  account for each to log in with. It's the `command-code` npm package and
   needs Node 22 or newer, installed under /opt/homebrew or /usr/local. A
   worker's sandbox can't see anything in your home folder, so a Node from nvm
   (in ~/.nvm) won't work for workers.
 - [Claude Code](https://code.claude.com/docs/en/overview) (`claude`) for the
-  boss. Without it, `agentNet up --no-boss` runs everything else and you queue
-  tasks yourself.
+  boss and for Claude Code workers. A Claude Code worker runs the same copy
+  installed on your Mac, so it updates when yours does. Without it, `agentNet
+  up --no-boss` runs everything else and you queue tasks yourself.
 
 ## Install
 
@@ -65,8 +66,9 @@ also deletes the workers agentNet made, logins included.
 
 ## Add a worker
 
-A worker is a folder that Command Code uses as its home, with a Command Code
-login in it. If you already have one, adopt it:
+A worker is a folder that its program uses as its home, with that program's
+login in it. It runs Command Code unless you pass `--kind claude`. If you
+already have a Command Code folder, adopt it:
 
 ```sh
 agentNet add w1 --adopt ~/Sandboxes/cc1
@@ -85,11 +87,37 @@ agentNet add w1
 
 This makes `~/.agentnet/boxes/w1` and runs `command-code login` inside the new
 sandbox, in your terminal. With `--no-login` you can do that later with
-`agentNet exec w1 command-code login`.
+`agentNet login w1`.
 
 The worker shows `needs-login` until then. While it's running, the service
-checks each such worker every 15 seconds and marks it `ready` once Command
-Code is logged in, so it starts taking tasks without another step.
+checks each such worker every 15 seconds and marks it `ready` once the program
+is logged in, so it starts taking tasks without another step.
+
+To add a Claude Code worker instead:
+
+```sh
+agentNet add c1 --kind claude --model opus
+```
+
+Without `--kind`, or with `--kind command-code`, it's a Command Code worker.
+`--adopt` works only for Command Code. `--model` takes Claude's names on a
+Claude worker: `opus`, `sonnet`, `haiku`, or a full model id. The
+`fallback-models` setting is only for Command Code. The MCP tool `worker_add`
+takes `kind` too.
+
+A Claude worker can use a different account from yours. It's a real login of
+that account, and its runs count against that account's plan limits.
+
+`agentNet add` runs the program's login in the worker's sandbox on your
+terminal. For Claude Code the browser can't hand the login back by itself:
+open the printed link, sign in with the account the worker should use, and
+paste the code it shows into the terminal. Then it prints the account it's
+signed in as. `agentNet login <name>` runs it again later, for either kind.
+
+Tasks that don't name a worker go to Command Code workers. A Claude worker
+takes the tasks that name it (`--worker <name>`, or `worker` in `task_create`),
+so its plan is kept for work you pick. If there are no Command Code workers at
+all, it takes any task.
 
 `agentNet ls` shows each worker with its state, test ports, model and sandbox.
 A worker can have its own model and reasoning effort (`--model`, `--effort` on
@@ -99,9 +127,9 @@ and prints the outcome, turns and tokens. Each worker gets 20 test ports on
 localhost (47800 up, in `TEST_PORT_LO` and `TEST_PORT_HI`) that only it can
 reach. At most 4 workers run at once; `agentNet set max-workers 2` changes that.
 
-Command Code plans don't include every model. When a worker's plan doesn't
-have the model it was asked to use, the task goes on with the next one in
-`fallback-models`, and then with the worker's own:
+Command Code plans don't include every model. When a Command Code worker's plan
+doesn't have the model it was asked to use, the task goes on with the next one
+in `fallback-models`, and then with the worker's own:
 
 ```sh
 agentNet set fallback-models "qwen/qwen4-max, deepseek/deepseek-v4.1-flash"
@@ -187,7 +215,7 @@ The same steps work from any terminal while the service runs.
 
 4. Review it. Task 1's files are in `~/.agentnet/tasks/1/`: `changes.diff`,
    `verify.log` with the test's output, and `events.ndjson` with the worker's
-   whole Command Code session. `agentNet logs 1` prints that session as
+   whole session. `agentNet logs 1` prints that session as
    messages and tool calls, while the task runs and after it finishes. Its
    summary and verdict are in the database:
 
@@ -204,7 +232,7 @@ The same steps work from any terminal while the service runs.
    ```
 
    Or answer with feedback. If the worker that did it is still there, it
-   continues the same Command Code conversation in the workspace it left;
+   continues the same conversation in the workspace it left;
    otherwise another worker starts from the changes so far.
 
    ```sh
@@ -233,17 +261,19 @@ worker's own words, so a task about rate limits can't pause its worker.
 
 - A dropped connection is retried after 30 seconds, then 1, 2 and 4 minutes.
   The fifth failure fails the task.
-- A usage or rate limit pauses that worker until the reset time in Command
-  Code's message (30 minutes if there's none), gives the task to another
-  worker and sends one `worker w1 is down` line. The worker comes back by
-  itself. If the pause is over an hour, tasks meant for that worker go to any
-  other. After upgrading a plan, `agentNet rm` and `agentNet add --adopt` the
-  worker to use it before the reset time.
-- A model that isn't in the worker's plan is swapped for the next one in
-  `fallback-models`. The task fails when none is left.
+- A usage or rate limit pauses that worker until the reset time the program
+  reports (30 minutes if there's none), gives the task to another worker and
+  sends one `worker w1 is down` line. The worker comes back by itself. If the
+  pause is over an hour, tasks meant for that worker go to any other. After
+  upgrading a plan, `agentNet rm` and `agentNet add --adopt` the worker to use
+  it before the reset time. If a Claude worker is logged out or its login ran
+  out, it goes back to `needs-login`, the boss gets a line saying to run
+  `agentNet login <name>`, and the task goes back to the queue.
+- A Command Code model that isn't in the worker's plan is swapped for the next
+  one in `fallback-models`. The task fails when none is left.
 - A crash (the run was killed or ended without a result) runs again after 5
   and then 10 seconds. The third one fails the task.
-- A worker that can't start a task (its clone fails, or Command Code won't
+- A worker that can't start a task (its clone fails, or its program won't
   start) is paused for 30 minutes and the task goes to another worker, so one
   broken worker doesn't fail the whole queue.
 - A worker that only thinks for 5 minutes sends the boss an `is stalled` line,
@@ -261,7 +291,8 @@ A worker reads the system folders and its own home and writes only to its
 home, so it can't see your home, other workers or agentNet's state. It reaches
 the internet but nothing on this Mac beyond its own test ports, and starts
 with an empty environment, so no tokens or keys from your shell. Command Code
-runs with `--yolo` in there: the sandbox is the limit, not prompts.
+runs with `--yolo` and Claude Code with `--dangerously-skip-permissions` in
+there: the sandbox is the limit, not prompts.
 
 The check doesn't trust the worker: the diff goes onto a fresh clone and the
 test runs in a separate verifier sandbox with no logins. Whatever a worker or
@@ -278,8 +309,9 @@ the tests behind each claim, in [docs/security.md](docs/security.md).
 ```text
 up [--no-boss]        start the service, then the boss (Claude Code) here
 down                  stop the service, the boss and every worker
-add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
+add <name> [--kind command-code|claude] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                       add a worker (and log it in), or adopt a sandbox
+login <name>          log a worker in, for the first time or again
 rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
 ls                    workers, their state, test ports, model and sandbox
 run <name> "<prompt>" [--max-turns N] [--timeout S]

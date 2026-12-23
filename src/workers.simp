@@ -11,6 +11,7 @@ import "db.simp";
 import "paths.simp";
 import "sandbox.simp";
 import "runner.simp";
+import "claude.simp";
 import "jobs.simp";
 import "fleet.simp";
 import "../.toolchain/simple/lib/time.simp";
@@ -27,7 +28,7 @@ struct Worker {
 }
 
 fn worker_none() -> Worker {
-    return Worker { name: "", sandbox: "", adopted: false, model: "", effort: "", state: "", port_lo: 0, kind: "command-code" };
+    return Worker { name: "", sandbox: "", adopted: false, model: "", effort: "", state: "", port_lo: 0, kind: kind_command_code() };
 }
 
 fn worker_cols() -> str {
@@ -236,12 +237,10 @@ fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> 
 
 // Is Command Code logged in inside this sandbox?
 fn login_ok(home: str, port_lo: int, name: str) -> (bool, str) {
-    let mut cmd = list str;
-    push(cmd, "command-code");
-    push(cmd, "status");
-    let (out, code, e) = box_run(home, port_lo, name, cmd, 60000);
+    let (p, _pe) = program_for(kind_command_code(), home);
+    let (out, code, e) = box_run(home, port_lo, name, login_status_cmd(kind_command_code(), p), 60000);
     if (e != ok) { return false, e.msg; }
-    if (code == 0 && str_contains(out, "Authentication verified")) { return true, ""; }
+    if (logged_in(kind_command_code(), out, code)) { return true, ""; }
     let mut why = str_trim(out);
     if (len(why) > 200) { why = substr(why, 0, 200); }
     return false, "command-code status exited " + str(code) + ": " + why;
@@ -253,21 +252,60 @@ fn pad(s: str, n: int) -> str {
     return out;
 }
 
-// agentNet add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
+// Become `cmd` in the worker's sandbox, on this terminal, able to reach the
+// program it runs. Returns only when that fails.
+fn box_exec(w: Worker, p: Program, cmd: list str) -> error {
+    let (sargs, ae) = box_args_reading(w.sandbox, w.port_lo, p.reads, cmd);
+    if (ae != ok) { return ae; }
+    // start from /: the sandbox can't read where we are
+    let ce = change_dir("/");
+    if (ce != ok) { return ce; }
+    return proc_exec(sandbox_exec_path(), sargs, program_env(p, w.name, w.sandbox, w.port_lo));
+}
+
+// Log a worker in to its program on this terminal.
+fn login_exec(w: Worker) -> error {
+    let (p, pe) = program_for(w.kind, w.sandbox);
+    if (pe != ok) { return pe; }
+    print("logging " + w.name + " in to " + kind_name(w.kind) + "...");
+    if (w.kind == kind_claude()) {
+        print("open the link it prints, sign in with the account this worker should use, and paste the code from that page here");
+    }
+    print("once it's logged in, the service marks " + w.name + " ready within a few seconds (agentNet up if it isn't running)");
+    return box_exec(w, p, login_cmd(w.kind, p));
+}
+
+// agentNet login <name>: log a worker in, for the first time or again.
+fn cmd_login(args: list str) -> int {
+    if (len(args) != 1) { return usage_error("login <name>"); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet login: " + oe.msg); return 1; }
+    let (w, found, ge) = worker_get(db, args[0]);
+    let _c = db_close(db);
+    if (ge != ok) { eprint("agentNet login: " + ge.msg); return 1; }
+    if (!found) { eprint("agentNet login: no worker called " + args[0]); return 1; }
+    let xe = login_exec(w);
+    eprint("agentNet login: " + xe.msg);
+    return 1;
+}
+
+// agentNet add <name> [--kind <kind>] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
 fn cmd_add(args: list str) -> int {
     let mut name = "";
     let mut model = "";
     let mut effort = "";
     let mut adopt = "";
+    let mut kind = "";
     let mut no_login = false;
     let mut i = 0;
     while (i < len(args)) {
         let a = args[i];
-        if (a == "--model" || a == "--effort" || a == "--adopt") {
+        if (a == "--model" || a == "--effort" || a == "--adopt" || a == "--kind") {
             if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
             if (a == "--model") { model = args[i + 1]; }
             if (a == "--effort") { effort = args[i + 1]; }
             if (a == "--adopt") { adopt = args[i + 1]; }
+            if (a == "--kind") { kind = args[i + 1]; }
             i = i + 2;
         } else if (a == "--no-login") {
             no_login = true;
@@ -282,29 +320,20 @@ fn cmd_add(args: list str) -> int {
         }
     }
     if (name == "") { return usage_error("add: which worker? agentNet add <name>"); }
-    let (w, msg, ae) = add_worker(name, adopt, model, effort);
+    let (w, msg, ae) = add_worker(name, kind, adopt, model, effort);
     if (ae != ok) {
         eprint("agentNet add: " + ae.msg);
-        if (!valid_worker_name(name)) { return 2; }
+        if (!valid_worker_name(name) || (kind != "" && !valid_kind(kind))) { return 2; }
         return 1;
     }
     print(msg);
     if (adopt != "") { return 0; }
     if (no_login) {
-        print("log it in later with: agentNet exec " + name + " command-code login");
+        print("log it in later with: agentNet login " + name);
         print("the service marks it ready within a few seconds of the login");
         return 0;
     }
-    print("logging " + name + " in to Command Code (this happens once per worker)...");
-    print("once you're logged in, the service marks " + name + " ready within a few seconds (agentNet up if it isn't running)");
-    let mut lcmd = list str;
-    push(lcmd, "command-code");
-    push(lcmd, "login");
-    let (sargs, ae2) = box_args(w.sandbox, w.port_lo, lcmd);
-    if (ae2 != ok) { eprint("agentNet add: " + ae2.msg); return 1; }
-    let cde = change_dir("/");
-    if (cde != ok) { eprint("agentNet add: " + cde.msg); return 1; }
-    let xe = proc_exec(sandbox_exec_path(), sargs, box_env(name, w.sandbox, w.port_lo));
+    let xe = login_exec(w);
     eprint("agentNet add: " + xe.msg);
     return 1;
 }
@@ -326,11 +355,21 @@ fn adoptable(home: str, dir: str) -> error {
 }
 
 // Add a worker: adopt an existing logged-in sandbox (adopt != ""), or make
-// a new sandbox that still needs a login. Returns the worker and a line
-// saying what happened.
-fn add_worker(name: str, adopt: str, model: str, effort: str) -> (Worker, str, error) {
+// a new sandbox that still needs a login. `kind_in` is the program it runs,
+// "" for Command Code. Returns the worker and a line saying what happened.
+fn add_worker(name: str, kind_in: str, adopt: str, model: str, effort: str) -> (Worker, str, error) {
+    let mut kind = kind_in;
+    if (kind == "") { kind = kind_command_code(); }
     if (!valid_worker_name(name)) {
         return worker_none(), "", fail("bad name " + name + " (letters, digits, dot, dash, underscore; up to 32; starts with a letter or digit)");
+    }
+    if (!valid_kind(kind)) { return worker_none(), "", fail("no such kind of worker: " + kind + " (command-code or claude)"); }
+    if (kind == kind_claude()) {
+        // a login in use elsewhere can't be told from one that isn't, as
+        // Claude Code runs outside agentNet too: the boss is one
+        if (adopt != "") { return worker_none(), "", fail("only a Command Code sandbox can be adopted; a Claude Code worker gets a new one"); }
+        let (_exe, xe) = claude_exe();
+        if (xe != ok) { return worker_none(), "", xe; }
     }
     let (db, dir, oe) = open_state();
     if (oe != ok) { return worker_none(), "", oe; }
@@ -384,7 +423,7 @@ fn add_worker(name: str, adopt: str, model: str, effort: str) -> (Worker, str, e
         }
         state = "ready";
     }
-    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo, kind: "command-code" };
+    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo, kind: kind };
     let ie = worker_insert(db, w);
     let _c = db_close(db);
     if (ie != ok) { return worker_none(), "", ie; }
@@ -410,8 +449,7 @@ fn cmd_ls(args: list str) -> int {
     let mut models = list str;
     let mut mw = len("MODEL");
     for (i in 0..len(ws)) {
-        let mut model = ws[i].model;
-        if (model == "") { model = "default"; }
+        let mut model = kind_model(ws[i].kind, ws[i].model, "default");
         if (ws[i].effort != "") { model = model + " (" + ws[i].effort + ")"; }
         push(models, model);
         if (len(model) > mw) { mw = len(model); }
@@ -465,7 +503,7 @@ fn remove_worker(name: str, purge: bool) -> (str, error) {
     let _b = bind_text(st, 1, name);
     let (_rc, se) = step(st);
     let _f = finalize(st);
-    unpin_tasks(db, name);
+    unpin_tasks(db, w);
     let _c = db_close(db);
     if (se != ok) { return "", se; }
     if (purge) {
@@ -492,11 +530,11 @@ fn cmd_exec(args: list str) -> int {
     let _c = db_close(db);
     if (ge != ok) { eprint("agentNet exec: " + ge.msg); return 1; }
     if (!found) { eprint("agentNet exec: no worker called " + name); return 1; }
-    let (sargs, ae) = box_args(w.sandbox, w.port_lo, cmd);
-    if (ae != ok) { eprint("agentNet exec: " + ae.msg); return 1; }
-    let ce = change_dir("/");
-    if (ce != ok) { eprint("agentNet exec: " + ce.msg); return 1; }
-    let xe = proc_exec(sandbox_exec_path(), sargs, box_env(w.name, w.sandbox, w.port_lo));
+    let (p, pe) = program_for(w.kind, w.sandbox);
+    if (pe != ok) { eprint("agentNet exec: " + pe.msg); return 1; }
+    // Claude Code isn't in a folder on the sandbox's PATH
+    if (w.kind == kind_claude() && cmd[0] == "claude") { cmd[0] = p.exe; }
+    let xe = box_exec(w, p, cmd);
     eprint("agentNet exec: " + xe.msg);
     return 1;
 }
@@ -527,28 +565,33 @@ fn cmd_run(args: list str) -> int {
     let _c = db_close(db);
     if (ge != ok) { eprint("agentNet run: " + ge.msg); return 1; }
     if (!found) { eprint("agentNet run: no worker called " + name); return 1; }
+    o.kind = w.kind;
     o.model = w.model;
     o.effort = w.effort;
     let me = mkdir_p(dir + "/runs");
     if (me == ok) { o.log_path = dir + "/runs/" + utc_iso(unix_ms()) + "-" + name + ".ndjson"; }
-    let r = run_command_code(w.name, w.sandbox, w.port_lo, prompt, o);
+    let r = run_prompt(w.name, w.sandbox, w.port_lo, prompt, o);
     print("outcome: " + r.outcome);
     if (r.final_text != "") { print("final text: " + r.final_text); }
     print("session: " + r.session);
     print("turns: " + str(r.turns) + ", tool calls: " + str(r.tool_calls));
     print("tokens: " + str(r.tokens_in) + " in (" + str(r.cache_read) + " from cache), " + str(r.tokens_out) + " out");
-    print("time: " + str(r.duration_ms) + " ms, exit " + str(r.exit_code) + ", command-code " + r.cc_version);
+    print("time: " + str(r.duration_ms) + " ms, exit " + str(r.exit_code) + ", " + r.program + " " + r.cc_version);
+    if (r.error_text != "" && !str_contains(r.stderr, r.error_text)) { print("error: " + r.error_text); }
     if (r.stderr != "") { print("stderr: " + r.stderr); }
     if (o.log_path != "") { print("events: " + o.log_path); }
     if (r.outcome == "done") { return 0; }
     return 1;
 }
 
-// Queued tasks pinned to a worker that's gone can go to any worker.
-fn unpin_tasks(db: Db, name: str) {
-    let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE want_worker = ? AND state = 'queued'");
+// Queued tasks pinned to a worker that's gone can go to any worker. A model
+// chosen for a Claude Code worker means nothing to the others.
+fn unpin_tasks(db: Db, w: Worker) {
+    let mut sets = "want_worker = ''";
+    if (w.kind == kind_claude()) { sets = sets + ", model = '', effort = ''"; }
+    let (st, pe) = db_prepare(db, "UPDATE tasks SET " + sets + " WHERE want_worker = ? AND state = 'queued'");
     if (pe != ok) { return; }
-    let _b = bind_text(st, 1, name);
+    let _b = bind_text(st, 1, w.name);
     let (_rc, _se) = step(st);
     let _f = finalize(st);
 }

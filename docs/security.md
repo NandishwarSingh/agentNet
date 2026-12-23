@@ -7,7 +7,7 @@ so changing them needs a rebuild. src/sandbox.simp adds the per-worker parts.
 
 ## A worker's sandbox
 
-Every command agentNet runs for a worker, Command Code included, runs under
+Every command agentNet runs for a worker, Command Code or Claude Code, runs under
 `/usr/bin/sandbox-exec` with a policy that denies everything by default and
 then allows this:
 
@@ -41,17 +41,18 @@ LANG, `AGENTNET_WORKER`, and `TEST_PORT_LO` and `TEST_PORT_HI` for its ports.
 Nothing else from your shell gets in: no tokens, no SSH agent, no cloud
 credentials.
 
-Command Code runs with `--yolo`, so it doesn't stop to ask before running a
-command or editing a file. The sandbox is what limits it.
+Command Code runs with `--yolo` and Claude Code with
+`--dangerously-skip-permissions`, so neither stops to ask before running a
+command or editing a file. The sandbox is what limits them.
 
 A path that would have to be written into a policy is refused if it holds a
 quote, a backslash or a control character.
 
 ## Logins
 
-Each worker's Command Code login stays in its own sandbox folder. agentNet
-never copies it anywhere: it only runs `command-code status` and
-`command-code login` inside the sandbox. `agentNet rm --purge` deletes only
+Each worker's login stays in its own sandbox folder. agentNet never copies it
+anywhere: it only runs the program's own login and status commands inside the
+sandbox. `agentNet rm --purge` deletes only
 sandboxes agentNet made itself, never an adopted one, and does it from inside
 that sandbox, so a symlink left there can't lead the delete elsewhere. A
 folder that holds your home or agentNet's state can't be adopted, and
@@ -61,6 +62,20 @@ never drive one login at once.
 
 The repository's own CI runs tools/privacy_check.sh, which fails if a tracked
 file holds a home path, an email address, a token or a login file.
+
+## Claude Code workers
+
+A Claude Code worker runs the Claude Code installed on your Mac. There is no
+second copy: its sandbox may read that one program, and nothing else of yours,
+and it updates when yours does.
+
+Its login is its own, in `.claude/.credentials.json` in the worker's home. The
+macOS keychain, where your own Claude login is, can't be reached from the
+sandbox. The account's claude.ai connectors (Gmail, Drive and so on) are turned
+off for the run, and so are MCP servers from the repo. Settings, hooks, memory
+and instructions left in the worker's home aren't loaded either, so one task
+can't leave Claude instructions there for the next. The repo's own `.claude` settings and
+`CLAUDE.md` are loaded.
 
 ## Workspaces and your repository
 
@@ -121,6 +136,11 @@ the same SQLite file as the service. There's no socket for a worker to reach.
 - Workers reach the internet, so a worker can send anything it can read to
   anywhere: its workspace (your repo at the base commit) and the readable
   system folders, `/Applications` and `/Library` included.
+- Code a worker runs can read that worker's own login file and reach the
+  internet, for both kinds of worker. A Claude login can do more than run the
+  model, so use an account with no connectors for a Claude worker.
+  `agentNet exec <name> claude auth logout`, or signing the session out on
+  claude.ai, ends it.
 - The test command is chosen by whoever queued the task, and it runs the
   worker's code. It's sandboxed like a worker, with the same internet access.
 - Apple marks `sandbox-exec` as deprecated. It works on macOS 26, and the
@@ -136,6 +156,9 @@ the same SQLite file as the service. There's no socket for a worker to reach.
   write into your home, write agentNet's database or reach another worker's
   test server get nowhere, the refusals are logged on the task, and planted
   instructions reach the boss fenced as data.
+- tests/scenarios/claude.sh: a Claude Code worker's sandbox reads the program
+  but not the file next to it and can't change it, and connectors, memory and
+  the home's settings are off in its run.
 - tests/scenarios/workspace.sh: the worker can't read the source repo during
   its run, and a symlink planted where the workspace goes can't make the
   clone write outside the home.

@@ -5,12 +5,15 @@
 //   quota       the worker hit a usage or rate limit: pause that worker
 //               until its reset time (30 min if none is given) and give the
 //               task to another worker
+//   login       Claude Code isn't logged in, or its login ran out: the
+//               worker goes back to needs-login and the task waits for it;
+//               a task this happens to twice fails
 //   model       the worker's plan doesn't include the model: go on with the
 //               next one in fallback-models, and fail when none is left
 //   crash       the run died (killed by a signal, or ended without a
 //               result): run it again, keeping the partial work; give up
 //               after 3
-//   setup       the worker couldn't start on it (its clone or command-code
+//   setup       the worker couldn't start on it (its clone or its program
 //               failed): the worker is paused and the task goes to another;
 //               a task that two workers can't start fails
 //   timeout     the run hit its time limit: another run goes on from its
@@ -25,6 +28,7 @@
 import "../.toolchain/simple/lib/strings.simp";
 import "../.toolchain/simple/lib/bytes.simp";
 import "runner.simp";
+import "claude.simp";
 
 fn has_any(text: str, words: list str) -> bool {
     for (i in 0..len(words)) { if (str_contains(text, words[i])) { return true; } }
@@ -35,7 +39,7 @@ fn failure_kind(r: RunResult) -> str {
     if (r.outcome == "done") { return "ok"; }
     if (r.outcome == "timed-out") { return "timeout"; }
     if (r.outcome == "max-turns") { return "failed"; }
-    // command-code never started: not in the sandbox's PATH, or not runnable
+    // the program never started: not in the sandbox's PATH, or not runnable
     if (r.session == "" && r.turns == 0) {
         if (r.exit_code == 126 || r.exit_code == 127) { return "setup"; }
         if (r.exit_code == 71 && str_contains(r.stderr, "execvp()")) { return "setup"; }
@@ -43,6 +47,19 @@ fn failure_kind(r: RunResult) -> str {
     }
     let text = str_to_lower(r.error_text + "\n" + r.run_error + "\n" + r.stderr);
     if (str_contains(text, "model_not_in_plan")) { return "model"; }
+    if (r.program == kind_claude()) {
+        let mut login = list str;
+        push(login, "not logged in"); push(login, "run /login"); push(login, "failed to authenticate"); push(login, "login expired");
+        if (has_any(text, login)) { return "login"; }
+        // "hit your session limit", weekly, Opus and so on
+        let hit = str_find(text, "hit your ");
+        if (hit >= 0 && str_find_from(text, " limit", hit) >= 0) { return "quota"; }
+        // the service being busy isn't this plan's limit, though the
+        // message may name it: "(not your usage limit)"
+        let mut busy = list str;
+        push(busy, "temporarily limiting requests"); push(busy, "overloaded"); push(busy, "api error: 5"); push(busy, "(429)");
+        if (has_any(text, busy)) { return "connection"; }
+    }
     let mut quota = list str;
     push(quota, "usage limit"); push(quota, "quota"); push(quota, "rate limit"); push(quota, "rate-limit");
     push(quota, "too many requests"); push(quota, " 429"); push(quota, "out of credits"); push(quota, "insufficient credit");

@@ -53,7 +53,7 @@ if run add cc3 --adopt "$tmp/Sandboxes/old1"; then bad "refuses a sandbox that's
 if run add cc1 --adopt "$tmp/Sandboxes/old2"; then bad "refuses a taken name"; else pass "refuses a taken name"; fi
 if run add cc4 --adopt "$tmp/Sandboxes/nope"; then bad "refuses a missing folder"; else pass "refuses a missing folder"; fi
 
-run add w1 --no-login && grep -q 'agentNet exec w1 command-code login' "$tmp/out" && pass "new worker without logging in" || bad "new worker without logging in"
+run add w1 --no-login && grep -q 'agentNet login w1' "$tmp/out" && pass "new worker without logging in" || bad "new worker without logging in"
 
 run ls
 grep -q '^cc1 *ready *47800-47819 *deepseek/deepseek-v4.1-flash' "$tmp/out" && grep -q '(adopted)' "$tmp/out" && pass "ls shows the adopted worker" || bad "ls shows the adopted worker"

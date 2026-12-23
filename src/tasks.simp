@@ -202,7 +202,9 @@ fn task_move(db: Db, id: int, from: str, to: str, detail: str) -> error {
 // another claimer takes the same task first, it looks again.
 fn task_claim(db: Db, worker: str) -> (Task, bool, error) {
     for (attempt in 0..5) {
-        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'queued' AND (want_worker = '' OR want_worker = ?) AND not_before <= ? ORDER BY id LIMIT 1");
+        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'queued' AND (want_worker = ?1 OR (want_worker = '' AND " +
+            "(NOT EXISTS (SELECT 1 FROM workers WHERE name = ?1 AND kind = 'claude') OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude')))) " +
+            "AND not_before <= ?2 ORDER BY id LIMIT 1");
         if (pe != ok) { return task_none(), false, pe; }
         let _b = bind_text(st, 1, worker);
         let _n = bind_int(st, 2, unix_ms());

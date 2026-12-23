@@ -13,6 +13,7 @@ import "../.toolchain/simple/lib/time.simp";
 import "cli.simp";
 import "tasks.simp";
 import "workers.simp";
+import "claude.simp";
 import "task_cmds.simp";
 import "sandbox.simp";
 import "fleet.simp";
@@ -53,10 +54,11 @@ fn prop(name: str, kind: str, desc: str) -> str {
 fn mcp_tools_list() -> list McpTool {
     let mut t = list McpTool;
     push(t, mcp_tool("worker_list", "List the workers: name, state (ready, needs-login), model, test ports and sandbox.", schema("", "")));
-    push(t, mcp_tool("worker_add", "Add a worker. With sandbox, adopt an existing sandbox folder that already has a Command Code login; without it, make a new sandbox, which needs the owner to log it in before it gets tasks.",
+    push(t, mcp_tool("worker_add", "Add a worker: Command Code, or Claude Code with kind claude. With sandbox, adopt an existing sandbox folder that already has a Command Code login; without it, make a new sandbox, which needs the owner to log it in before it gets tasks.",
         schema(prop("name", "string", "worker name: letters, digits, dot, dash, underscore") + "," +
             prop("sandbox", "string", "path of an existing sandbox to adopt") + "," +
-            prop("model", "string", "Command Code model, e.g. deepseek/deepseek-v4.1-flash") + "," +
+            prop("kind", "string", "command-code (the default) or claude") + "," +
+            prop("model", "string", "a Command Code model, e.g. deepseek/deepseek-v4.1-flash, or for a claude worker opus, sonnet, haiku or a full model id") + "," +
             prop("effort", "string", "reasoning effort, e.g. low, medium, high"), "\"name\"")));
     push(t, mcp_tool("worker_remove", "Remove a worker. Its sandbox stays unless purge is true, and only sandboxes agentNet made can be purged.",
         schema(prop("name", "string", "worker name") + "," + prop("purge", "boolean", "also delete the sandbox"), "\"name\"")));
@@ -65,8 +67,8 @@ fn mcp_tools_list() -> list McpTool {
             prop("repo", "string", "path of a git repository on this Mac") + "," +
             prop("base", "string", "commit, branch or tag to start from; HEAD if left out") + "," +
             prop("test", "string", "command run at the repo root to check the work, e.g. make test") + "," +
-            prop("worker", "string", "a specific worker; any free one if left out") + "," +
-            prop("model", "string", "Command Code model for this task, overriding the worker's") + "," +
+            prop("worker", "string", "a specific worker; any free Command Code worker if left out (a claude worker only gets the tasks that name it)") + "," +
+            prop("model", "string", "model for this task, overriding the worker's; a claude worker takes opus, sonnet, haiku or a full model id") + "," +
             prop("effort", "string", "reasoning effort for this task, overriding the worker's"), "\"instructions\",\"repo\"")));
     push(t, mcp_tool("task_list", "List tasks, oldest first, optionally only those in one state (queued, running, done, failed, needs-input, cancelled).",
         schema(prop("state", "string", "only tasks in this state"), "")));
@@ -154,8 +156,8 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let mut lines = list str;
         for (i in 0..len(ws)) {
             let w = ws[i];
-            let mut model = w.model;
-            if (model == "") { model = "default model"; }
+            let mut model = kind_model(w.kind, w.model, "default model");
+            if (w.effort != "") { model = model + " (" + w.effort + ")"; }
             push(lines, w.name + ": " + w.state + ", " + model + ", test ports " + str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1) + ", sandbox " + w.sandbox);
         }
         return str_join(lines, "\n"), false;
@@ -166,9 +168,10 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let (sb, _hs) = a_str(call.args, "sandbox");
         let (model, _hm) = a_str(call.args, "model");
         let (effort, _he) = a_str(call.args, "effort");
-        let (_w, msg, ae) = add_worker(name, sb, model, effort);
+        let (kind, _hk) = a_str(call.args, "kind");
+        let (w, msg, ae) = add_worker(name, kind, sb, model, effort);
         if (ae != ok) { return ae.msg, true; }
-        if (sb == "") { return msg + "\nIt needs a Command Code login before it gets tasks: the owner runs agentNet exec " + name + " command-code login", false; }
+        if (sb == "") { return msg + "\nIt needs a " + kind_name(w.kind) + " login before it gets tasks: the owner runs agentNet login " + name + " in a terminal", false; }
         return msg, false;
     }
     if (tool == "worker_remove") {

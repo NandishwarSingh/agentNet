@@ -55,7 +55,7 @@ fn ws_checkout_start(w: Worker, t: Task) -> (Job, error) {
     push(args, t.base);
     let (j, e) = ws_job(w, list str, "cd \"$1\"; " +
         "g -c advice.detachedHead=false checkout --quiet --detach \"$2\"; g remote remove origin; " +
-        "printf '.commandcode/\\n' >> .git/info/exclude", args, 600000);
+        "printf '.commandcode/\\n.claude/settings.local.json\\n' >> .git/info/exclude", args, 600000);
     return j, e;
 }
 

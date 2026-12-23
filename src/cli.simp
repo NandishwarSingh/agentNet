@@ -13,8 +13,9 @@ fn usage() -> str {
         "\n" +
         "  up [--no-boss]        start the service, then the boss (Claude Code) here\n" +
         "  down                  stop the service, the boss and every worker\n" +
-        "  add <name> [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]\n" +
+        "  add <name> [--kind command-code|claude] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]\n" +
         "                        add a worker (and log it in), or adopt a sandbox\n" +
+        "  login <name>          log a worker in, for the first time or again\n" +
         "  rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)\n" +
         "  ls                    workers, their state, test ports, model and sandbox\n" +
         "  run <name> \"<prompt>\" [--max-turns N] [--timeout S]\n" +
