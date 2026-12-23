@@ -260,6 +260,60 @@ fn log_safe(s: str) -> str {
     return str_join(out, "");
 }
 
+// A running command's output so far. It's shown once the run stops without
+// that command having ended; one that ended has its output in its own event.
+struct OpenTool {
+    id: str,
+    name: str,
+    text: str,
+}
+
+fn open_tool_text(t: OpenTool) -> str {
+    let (lines, _se) = str_split(str_trim(t.text), "\n");
+    let mut out = list str;
+    push(out, "  (" + t.name + " hasn't finished; its last output:)");
+    let mut from = 0;
+    if (len(lines) > 5) { from = len(lines) - 5; }
+    for (i in from..len(lines)) {
+        let mut ln = lines[i];
+        if (len(ln) > 200) { ln = substr(ln, 0, 200); }
+        push(out, "  " + ln);
+    }
+    return str_join(out, "\n");
+}
+
+// Follows one line of the stream: a command's update adds to its output, its
+// end drops it.
+fn open_tools_take(open_in: list OpenTool, line: str) -> list OpenTool {
+    let update = str_starts_with(line, "{\"type\":\"event\",\"event\":{\"type\":\"tool_update\"");
+    if (!update && (len(open_in) == 0 || !str_starts_with(line, "{\"type\":\"event\",\"event\":{\"type\":\"tool_"))) { return open_in; }
+    let (nodes, root, pe) = json_parse(line);
+    if (pe != ok || root < 0 || root >= len(nodes)) { return open_in; }
+    let ev = json_get_key(nodes, root, "event");
+    if (ev < 0) { return open_in; }
+    let kind = json_text(nodes, ev, "type");
+    if (!update && kind != "tool_completed" && kind != "tool_errored") { return open_in; }
+    let id = json_text(nodes, ev, "toolCallId");
+    let mut now = OpenTool { id: id, name: json_text(nodes, ev, "toolName"), text: "" };
+    let mut open = list OpenTool;
+    for (i in 0..len(open_in)) {
+        if (open_in[i].id == id) { now.text = open_in[i].text; } else { push(open, open_in[i]); }
+    }
+    if (!update) { return open; }
+    let parts = json_get_key(nodes, ev, "partial");
+    if (parts >= 0 && json_kind(nodes, parts) == json_kind_array()) {
+        for (i in 0..json_child_count(nodes, parts)) { now.text = now.text + json_text(nodes, json_get_index(nodes, parts, i), "text"); }
+    }
+    // only its last lines are shown
+    if (len(now.text) > 4096) { now.text = substr(now.text, len(now.text) - 4096, len(now.text)); }
+    push(open, now);
+    return open;
+}
+
+fn ends_run(line: str) -> bool {
+    return str_starts_with(line, "{\"type\":\"result\"") || str_starts_with(line, "{\"type\":\"event\",\"event\":{\"type\":\"run_start\"");
+}
+
 // agentNet logs <task>
 fn cmd_logs(args: list str) -> int {
     if (len(args) != 1) { return usage_error("logs <task>"); }
@@ -280,10 +334,17 @@ fn cmd_logs(args: list str) -> int {
     // a half-written last line, from a task that is still running, is skipped
     if (count > 0 && len(text) > 0 && text[len(text) - 1] != '\n') { count = count - 1; }
     let mut out = list str;
+    let mut open = list OpenTool;
     for (i in 0..count) {
+        if (ends_run(lines[i])) {
+            for (k in 0..len(open)) { push(out, log_safe(open_tool_text(open[k]))); }
+            open = list OpenTool;
+        }
+        open = open_tools_take(open, lines[i]);
         let entry = log_entry(lines[i]);
         if (len(entry) > 0) { push(out, log_safe(entry)); }
     }
+    for (k in 0..len(open)) { push(out, log_safe(open_tool_text(open[k]))); }
     if (len(out) == 0) { print("task " + str(id) + " has no output yet"); return 0; }
     for (i in 0..len(out)) { print(out[i]); }
     return 0;
