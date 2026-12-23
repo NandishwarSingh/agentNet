@@ -23,14 +23,15 @@ struct Worker {
     effort: str,
     state: str,
     port_lo: int,
+    kind: str,      // the program it runs: command-code or claude
 }
 
 fn worker_none() -> Worker {
-    return Worker { name: "", sandbox: "", adopted: false, model: "", effort: "", state: "", port_lo: 0 };
+    return Worker { name: "", sandbox: "", adopted: false, model: "", effort: "", state: "", port_lo: 0, kind: "command-code" };
 }
 
 fn worker_cols() -> str {
-    return "name, sandbox, adopted, model, effort, state, port_lo";
+    return "name, sandbox, adopted, model, effort, state, port_lo, kind";
 }
 
 fn worker_row(st: Stmt) -> Worker {
@@ -42,6 +43,7 @@ fn worker_row(st: Stmt) -> Worker {
         effort: column_text(st, 4),
         state: column_text(st, 5),
         port_lo: column_int(st, 6),
+        kind: column_text(st, 7),
     };
 }
 
@@ -89,7 +91,7 @@ fn free_port_block(db: Db) -> (int, error) {
 }
 
 fn worker_insert(db: Db, w: Worker) -> error {
-    let (st, pe) = db_prepare(db, "INSERT INTO workers (name, sandbox, adopted, model, effort, state, port_lo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    let (st, pe) = db_prepare(db, "INSERT INTO workers (name, sandbox, adopted, model, effort, state, port_lo, created_at, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if (pe != ok) { return pe; }
     let now = unix_ms();
     let mut adopted = 0;
@@ -103,6 +105,7 @@ fn worker_insert(db: Db, w: Worker) -> error {
     let _7 = bind_int(st, 7, w.port_lo);
     let _8 = bind_int(st, 8, now);
     let _9 = bind_int(st, 9, now);
+    let _10 = bind_text(st, 10, w.kind);
     let (_rc, se) = step(st);
     let _f = finalize(st);
     return se;
@@ -381,7 +384,7 @@ fn add_worker(name: str, adopt: str, model: str, effort: str) -> (Worker, str, e
         }
         state = "ready";
     }
-    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo };
+    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo, kind: "command-code" };
     let ie = worker_insert(db, w);
     let _c = db_close(db);
     if (ie != ok) { return worker_none(), "", ie; }

@@ -68,8 +68,8 @@ fn main() -> int {
     let (empty, e0) = status_text(db, now, 0, 0);
     print("empty, error " + str(e0 != ok) + ":");
     print(empty);
-    let _w1 = worker_insert(db, Worker { name: "w1", sandbox: "/b/w1", adopted: false, model: "m-slow", effort: "", state: "ready", port_lo: 47000 });
-    let _w2 = worker_insert(db, Worker { name: "w2", sandbox: "/b/w2", adopted: false, model: "", effort: "", state: "paused", port_lo: 47010 });
+    let _w1 = worker_insert(db, Worker { name: "w1", sandbox: "/b/w1", adopted: false, model: "m-slow", effort: "", state: "ready", port_lo: 47000, kind: "command-code" });
+    let _w2 = worker_insert(db, Worker { name: "w2", sandbox: "/b/w2", adopted: false, model: "", effort: "", state: "paused", port_lo: 47010, kind: "command-code" });
     let _p = db_exec(db, "UPDATE workers SET paused_until = " + str(now + 600000) + " WHERE name = 'w2'");
     for (i in 0..4) {
         let mut t = task_none();
