@@ -54,7 +54,7 @@ fn prop(name: str, kind: str, desc: str) -> str {
 
 fn mcp_tools_list() -> list McpTool {
     let mut t = list McpTool;
-    push(t, mcp_tool("worker_list", "List the workers: name, state (ready, needs-login), model, test ports and sandbox. Then the routes: what each kind of task runs on.", schema("", "")));
+    push(t, mcp_tool("worker_list", "List the workers: name, state (ready, needs-login, or paused by the owner, who doesn't want it to get tasks now), model, test ports and sandbox. Then the routes: what each kind of task runs on.", schema("", "")));
     push(t, mcp_tool("worker_add", "Add a worker: Command Code, or Claude Code with kind claude. With sandbox, adopt an existing sandbox folder that already has a Command Code login; without it, make a new sandbox, which needs the owner to log it in before it gets tasks.",
         schema(prop("name", "string", "worker name: letters, digits, dot, dash, underscore") + "," +
             prop("sandbox", "string", "path of an existing sandbox to adopt") + "," +
@@ -161,7 +161,7 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             let w = ws[i];
             let mut model = kind_model(w.kind, w.model, "default model");
             if (w.effort != "") { model = model + " (" + w.effort + ")"; }
-            push(lines, w.name + ": " + w.state + ", " + model + ", test ports " + str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1) + ", sandbox " + w.sandbox);
+            push(lines, w.name + ": " + str_replace(state_text(w.state, w.held), "by you", "by the owner") + ", " + model + ", test ports " + str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1) + ", sandbox " + w.sandbox);
         }
         for (i in 0..len(routes)) { push(lines, "route " + routes[i]); }
         return str_join(lines, "\n"), false;

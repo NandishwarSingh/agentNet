@@ -298,6 +298,8 @@ worker's own words, so a task about rate limits can't pause its worker.
   and at 8 its run is started again, once, with what it has written so far.
 - A run that hits the 30-minute limit is continued once from its changes.
 - Anything else fails the task with its reason, like the 100-turn cap.
+- `agentNet pause w1` gives a worker no new tasks. It finishes the one it has,
+  and tasks pinned to it wait until `agentNet resume w1`.
 - `agentNet rm w1` on a busy worker stops its run and requeues the task with
   its changes and last message, for the next worker to finish. The sandbox
   stays unless you add `--purge`.

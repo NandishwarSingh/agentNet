@@ -139,6 +139,12 @@ fn migrations() -> list Migration {
             "UPDATE tasks SET made_for = COALESCE((SELECT kind FROM workers WHERE name = CASE WHEN want_worker != '' THEN want_worker ELSE worker END), 'command-code') " +
             "WHERE model != '' OR effort != '';",
     });
+    // the owner's own pause, apart from the state: a limit that ends or a
+    // login that works must not end it
+    push(out, Migration {
+        name: "20261224053000_worker_held",
+        sql: "ALTER TABLE workers ADD COLUMN held INTEGER NOT NULL DEFAULT 0;",
+    });
     return out;
 }
 

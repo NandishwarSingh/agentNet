@@ -37,10 +37,12 @@ agentNet status at 2026-12-22 00:40:00 UTC
 service: running (pid 4242)
 boss: not running
 
-workers: 2 (1 busy, at most 4 at a time)
+workers: 4 (1 busy, at most 4 at a time)
 NAME  STATE                                   TASK          MODEL
 w1    ready                                   1 for 1m 05s  m-fast
 w2    paused until 00:50:00 UTC (in 10m 00s)  -             default
+w3    paused by you                           -             default
+w4    needs-login, paused by you              -             default
 
 queue: 1 task
 ID  WORKER  WAITING                      INSTRUCTIONS

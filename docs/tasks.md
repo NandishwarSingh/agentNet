@@ -50,6 +50,11 @@ are running (4 unless you `agentNet set max-workers N`, from 1 to 64). A task
 waiting out a retry delay isn't claimed until the delay is over. Workers that
 are `needs-login`, `paused` or being removed get nothing.
 
+`agentNet pause <name>` stops a worker from getting tasks until
+`agentNet resume <name>`. It finishes the task it has first. This pause is
+yours and is kept apart from the state: a plan's limit that ends, a login or a
+restart of the service doesn't end it. Tasks pinned to the worker wait for it.
+
 ## The workspace
 
 The worker gets a fresh clone of the repo at the task's base commit, inside

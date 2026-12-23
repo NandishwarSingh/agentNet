@@ -608,7 +608,7 @@ fn assign(db: Db, dir: str, active_in: list Active, known_in: map str str) -> (l
         let mut was = "new";
         if (has(known_in, w.name)) { was = known_in[w.name]; }
         known[w.name] = was;
-        if (w.state != "ready") {
+        if (w.state != "ready" || w.held) {
             if (was != "new") { known[w.name] = "busy"; }
             continue;
         }

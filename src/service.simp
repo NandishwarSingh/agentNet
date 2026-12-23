@@ -228,7 +228,7 @@ fn free_stuck_tasks(db: Db, dir: str) {
     // the same workers task_claim gives an unpinned task to: Claude Code ones
     // only when there are no others
     let (st, pe) = db_prepare(db, "UPDATE tasks SET want_worker = '' WHERE state = 'queued' AND want_worker IN " +
-        "(SELECT name FROM workers WHERE state = 'paused' AND paused_until > ?) AND EXISTS (SELECT 1 FROM workers WHERE state = 'ready' AND " +
+        "(SELECT name FROM workers WHERE state = 'paused' AND paused_until > ?) AND EXISTS (SELECT 1 FROM workers WHERE state = 'ready' AND held = 0 AND " +
         "(kind != 'claude' OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude')))");
     if (pe != ok) { return; }
     let _b = bind_int(st, 1, unix_ms() + 3600000);
