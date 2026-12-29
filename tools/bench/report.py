@@ -14,7 +14,7 @@ import statistics
 import sys
 import time
 
-CHECK_KINDS = ("verified", "verify-failed", "verify-skipped")
+CHECK_KINDS = ("verified", "verify-failed", "verify-skipped", "verify-unsure")
 INF = float("inf")
 
 # PLAN.md, "Why rebuild": the old setup's busiest day, 2026-12-21.
@@ -219,7 +219,8 @@ def render(run, tasks, n):
     lines.append("")
     for v in n["verdicts"]:
         what = {"verified": "passed its check", "verify-failed": "failed its check",
-                "verify-skipped": "done but not checked (no test command)"}[v["check"]]
+                "verify-skipped": "done but not checked (no test command)",
+                "verify-unsure": "couldn't be checked (the sandbox refuses what the test needs)"}[v["check"]]
         if v["verdict"]:
             lines.append("- %s (task %d): %s, %s after %s" % (v["bench_id"], v["task"], what, v["verdict"], fmt_s(v["seconds"])))
         else:

@@ -11,7 +11,7 @@ cut: [abcdefg...]
 cut before a two-byte character: [abcdef...] 9
 long text: [word word word wo...] 20
 long text that's mostly spaces: [a...]
-verdicts: passed, failed, skipped, checking, pending, -, -, ?
+verdicts: passed, failed, skipped, checking, pending, -, -, ?, unsure
 models: default, m1, default (high), m1 (low)
 plural: 1 task, 3 tasks
 table:

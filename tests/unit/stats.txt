@@ -1,4 +1,4 @@
-words: passed failed skipped -
+words: passed failed skipped unsure -
 times: 0s 0s 59s 1:00 1:05 62:05 0s
 hours: 24 true (24), 0 false, -3 false, 1.5 false, empty false, 87600 true (87600), 87601 false, 20 digits false
 empty database: no runs in the last 24 hours (ok true)

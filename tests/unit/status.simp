@@ -45,7 +45,7 @@ fn main() -> int {
     print("verdicts: " + verdict_word("done", "passed: make test", true) + ", " + verdict_word("done", "failed: make test exited 2\nFAIL x", false) + ", " +
         verdict_word("done", "skipped: the task has no test command", false) + ", " + verdict_word("done", "", true) + ", " +
         verdict_word("done", "", false) + ", " + verdict_word("failed", "", true) + ", " + verdict_word("cancelled", "", false) + ", " +
-        verdict_word("done", ": odd", false));
+        verdict_word("done", ": odd", false) + ", " + verdict_word("done", "couldn't check: make test needs something", false));
     print("models: " + model_text("", "") + ", " + model_text("m1", "") + ", " + model_text("", "high") + ", " + model_text("m1", "low"));
     print("plural: " + plural(1, "task", "tasks") + ", " + plural(3, "task", "tasks"));
 

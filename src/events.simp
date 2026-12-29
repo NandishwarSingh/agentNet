@@ -2,9 +2,10 @@
 // otherwise. The boss watches it with a single Monitor instead of checking
 // in on a timer.
 //
-// Lines are for: a task's check passed, failed or was skipped (no test
-// command), a task failed, a task needs input, a worker went down, and a
-// worker ran out of work.
+// Lines are for: a task's check passed, failed, was skipped (no test
+// command) or couldn't tell (the sandbox refuses what the test needs), a
+// task failed, a task needs input, a worker went down, and a worker ran out
+// of work.
 // Queued, running, done-before-checking, requeued and cancelled stay
 // quiet. Lines go straight to fd 1, unbuffered, so a pipe sees each one at
 // once.
@@ -17,7 +18,7 @@ import "cli.simp";
 import "workers.simp";
 
 fn boss_kinds() -> str {
-    return "'verified', 'verify-failed', 'verify-skipped', 'failed', 'needs-input', 'worker-down', 'worker-free', 'stalled'";
+    return "'verified', 'verify-failed', 'verify-skipped', 'verify-unsure', 'failed', 'needs-input', 'worker-down', 'worker-free', 'stalled'";
 }
 
 fn first_line(s: str) -> str {
@@ -65,6 +66,7 @@ fn event_line(at: int, kind: str, task_id: int, worker: str, detail_in: str) -> 
     if (kind == "verified") { what = "passed its check"; }
     else if (kind == "verify-failed") { what = "failed its check: " + first_line(str_trim(substr(detail, 7, len(detail)))); }
     else if (kind == "verify-skipped") { what = "is done but wasn't checked: " + first_line(str_trim(substr(detail, 8, len(detail)))); }
+    else if (kind == "verify-unsure") { what = "couldn't be checked: " + first_line(str_trim(substr(detail, 15, len(detail)))); }
     else if (kind == "failed") { what = "failed: " + first_line(detail); }
     else if (kind == "needs-input") { what = "needs an answer: " + first_line(detail); }
     else if (kind == "stalled") { what = "is stalled: " + detail; }

@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 
-CHECK_KINDS = ("verified", "verify-failed", "verify-skipped")
+CHECK_KINDS = ("verified", "verify-failed", "verify-skipped", "verify-unsure")
 
 BENCH_NOTE = """\
 This session is a benchmark run, driven by a harness instead of a person.

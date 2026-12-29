@@ -76,7 +76,7 @@ fn main() -> int {
     let now = 1798000000000;
 
     print("words: " + check_word("passed: make test") + " " + check_word("failed: make test exited 1\nFAIL x") + " " +
-        check_word("skipped: the task has no test command") + " " + check_word(""));
+        check_word("skipped: the task has no test command") + " " + check_word("couldn't check: make test needs something") + " " + check_word(""));
     print("times: " + fmt_time(0) + " " + fmt_time(499) + " " + fmt_time(59499) + " " + fmt_time(59500) + " " +
         fmt_time(65000) + " " + fmt_time(3725000) + " " + fmt_time(-4000));
     let (h1, g1) = parse_hours("24");

@@ -6,6 +6,12 @@
 // Three jobs: prepare (clone and apply), test, and clear (delete the home). A diff that doesn't
 // apply, a failing test and a timeout all end as failed, with the last
 // lines of the output.
+//
+// A test that fails runs once more without the changes, in a second clone
+// in the same home, which takes two more jobs before clear: base-prepare and
+// base-test. When the sandbox refused something in both runs, the failure
+// says nothing about the changes, and the verdict is "couldn't check"
+// instead of failed.
 
 import "../.toolchain/simple/lib/sqlite.simp";
 import "../.toolchain/simple/lib/strings.simp";
@@ -19,12 +25,14 @@ import "workers.simp";
 
 struct Verify {
     task_id: int,
-    stage: str,     // prepare, test, clear
+    stage: str,     // prepare, test, base-prepare, base-test, clear
     port_lo: int,
     job: Job,
     t: Task,
     home: str,
     vrepo: str,
+    failed_out: str,   // what the failed test printed, kept during the base stages
+    failed_code: int,  // and its exit code
 }
 
 fn verify_home(dir: str, id: int) -> (str, error) {
@@ -73,7 +81,7 @@ fn verify_clear_old(dir: str) {
     push(cmd, home);
     push(cmd, "-mindepth"); push(cmd, "1");
     push(cmd, "-maxdepth"); push(cmd, "1");
-    push(cmd, "-mmin"); push(cmd, "+60");
+    push(cmd, "-mmin"); push(cmd, "+90");
     push(cmd, "-exec"); push(cmd, "/bin/rm"); push(cmd, "-rf"); push(cmd, "{}"); push(cmd, "+");
     let (_o, _c, _e) = box_run(home, verify_port_lo(), "verifier", cmd, 120000);
 }
@@ -104,18 +112,20 @@ fn verify_record(db: Db, dir: str, id: int, verdict: str, log: str) {
     let mut kind = "verify-failed";
     if (str_starts_with(v, "passed")) { kind = "verified"; }
     if (str_starts_with(v, "skipped")) { kind = "verify-skipped"; }
+    if (str_starts_with(v, "couldn't check")) { kind = "verify-unsure"; }
     let _e = event_add(db, kind, id, "", v);
 }
 
-// Start checking task t. Fails at once only if the job can't start.
-fn verify_start(dir: str, t: Task, port_lo: int) -> (Verify, error) {
-    let mut v = Verify { task_id: t.id, stage: "prepare", port_lo: port_lo, job: job_none(), t: t, home: "", vrepo: "" };
-    let (home, he) = verify_home(dir, t.id);
-    if (he != ok) { return v, he; }
-    v.home = home;
-    v.vrepo = home + "/repo";
-    let (tdir, te) = real_path(dir + "/tasks/" + str(t.id));
-    if (te != ok) { let (_v, _g) = verify_clear(v); return v, te; }
+// Clone the task's repo at its base into `dest`, in the check's home, and
+// apply the diff in the task's folder `tdir`, unless that's "".
+fn clone_start(v: Verify, dest: str, tdir: str) -> (Job, error) {
+    let mut diff = "";
+    let mut reads = list str;
+    push(reads, v.t.repo);
+    if (tdir != "") {
+        diff = tdir + "/changes.diff";
+        push(reads, tdir);
+    }
     let mut cmd = list str;
     push(cmd, "/bin/sh");
     push(cmd, "-c");
@@ -123,14 +133,38 @@ fn verify_start(dir: str, t: Task, port_lo: int) -> (Verify, error) {
         "g -c advice.detachedHead=false checkout --quiet --detach \"$3\"; " +
         "if [ -s \"$4\" ]; then g apply --index --whitespace=nowarn \"$4\" || exit 101; fi");
     push(cmd, "sh");
-    push(cmd, v.vrepo);
-    push(cmd, t.repo);
-    push(cmd, t.base);
-    push(cmd, tdir + "/changes.diff");
-    let mut reads = list str;
-    push(reads, t.repo);
-    push(reads, tdir);
-    let (j, je) = job_start(home, port_lo, "verifier", reads, cmd, 600000);
+    push(cmd, dest);
+    push(cmd, v.t.repo);
+    push(cmd, v.t.base);
+    push(cmd, diff);
+    let (j, je) = job_start(v.home, v.port_lo, "verifier", reads, cmd, 600000);
+    return j, je;
+}
+
+// Run the task's test command at the root of `repo`, one of the check's
+// clones.
+fn test_start(v: Verify, repo: str) -> (Job, error) {
+    let mut cmd = list str;
+    push(cmd, "/bin/sh");
+    push(cmd, "-c");
+    push(cmd, "cd \"$1\" && eval \"$2\"");
+    push(cmd, "sh");
+    push(cmd, repo);
+    push(cmd, v.t.test_cmd);
+    let (j, je) = job_start(v.home, v.port_lo, "verifier", list str, cmd, 1200000);
+    return j, je;
+}
+
+// Start checking task t. Fails at once only if the job can't start.
+fn verify_start(dir: str, t: Task, port_lo: int) -> (Verify, error) {
+    let mut v = Verify { task_id: t.id, stage: "prepare", port_lo: port_lo, job: job_none(), t: t, home: "", vrepo: "", failed_out: "", failed_code: 0 };
+    let (home, he) = verify_home(dir, t.id);
+    if (he != ok) { return v, he; }
+    v.home = home;
+    v.vrepo = home + "/repo";
+    let (tdir, te) = real_path(dir + "/tasks/" + str(t.id));
+    if (te != ok) { let (_v, _g) = verify_clear(v); return v, te; }
+    let (j, je) = clone_start(v, v.vrepo, tdir);
     if (je != ok) { let (_v, _g) = verify_clear(v); return v, je; }
     v.job = j;
     return v, ok;
@@ -164,14 +198,7 @@ fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
             verify_record(db, dir, v.task_id, "failed: couldn't set up the check (exit " + str(code) + ")\n" + last_lines(j.err, 10), output);
             return v, false;
         }
-        let mut cmd = list str;
-        push(cmd, "/bin/sh");
-        push(cmd, "-c");
-        push(cmd, "cd \"$1\" && eval \"$2\"");
-        push(cmd, "sh");
-        push(cmd, v.vrepo);
-        push(cmd, v.t.test_cmd);
-        let (tj, te) = job_start(v.home, v.port_lo, "verifier", list str, cmd, 1200000);
+        let (tj, te) = test_start(v, v.vrepo);
         if (te != ok) {
             verify_record(db, dir, v.task_id, "failed: couldn't start the test: " + te.msg, output);
             return v, false;
@@ -180,14 +207,73 @@ fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
         v.job = tj;
         return v, true;
     }
-    if (code == 0) {
-        verify_record(db, dir, v.task_id, "passed: " + v.t.test_cmd, output);
-    } else if (code == -1) {
-        verify_record(db, dir, v.task_id, "failed: the test timed out after 20 min\n" + last_lines(output, 20), output);
-    } else {
-        verify_record(db, dir, v.task_id, "failed: " + v.t.test_cmd + " exited " + str(code) + "\n" + last_lines(output, 20), output);
+    if (v.stage == "test") {
+        if (code == 0) {
+            verify_record(db, dir, v.task_id, "passed: " + v.t.test_cmd, output);
+            return v, false;
+        }
+        if (code == -1) {
+            verify_record(db, dir, v.task_id, "failed: the test timed out after 20 min\n" + last_lines(output, 20), output);
+            return v, false;
+        }
+        v.failed_out = output;
+        v.failed_code = code;
+        let (bj, be) = clone_start(v, v.home + "/base", "");
+        if (be != ok) {
+            verify_record(db, dir, v.task_id, failed_verdict(v, false, ""), both_outputs(output, be.msg));
+            return v, false;
+        }
+        v.stage = "base-prepare";
+        v.job = bj;
+        return v, true;
     }
+    if (v.stage == "base-prepare" && code == 0) {
+        let (bj, be) = test_start(v, v.home + "/base");
+        if (be != ok) {
+            verify_record(db, dir, v.task_id, failed_verdict(v, false, ""), both_outputs(v.failed_out, be.msg));
+            return v, false;
+        }
+        v.stage = "base-test";
+        v.job = bj;
+        return v, true;
+    }
+    // a base that couldn't be set up, or whose test was late (-1), says
+    // nothing about the changes
+    let base_failed = v.stage == "base-test" && code > 0;
+    verify_record(db, dir, v.task_id, failed_verdict(v, base_failed, output), both_outputs(v.failed_out, output));
     return v, false;
+}
+
+// Did the sandbox refuse something the test needs? Apple's make and cc say
+// it can't write xcrun's cache (xcrun_db) every time and go on without it,
+// so that line doesn't count.
+fn sandbox_refused(output: str) -> bool {
+    let low = str_to_lower(output);
+    if (!str_contains(low, "operation not permitted")) { return false; }
+    let (lines, _se) = str_split(low, "\n");
+    for (i in 0..len(lines)) {
+        if (str_contains(lines[i], "operation not permitted") && !str_contains(lines[i], "xcrun_db")) { return true; }
+    }
+    return false;
+}
+
+// The verdict on a test that failed, given whether it failed without the
+// changes too and what it printed then.
+fn failed_verdict(v: Verify, base_failed: bool, base_out: str) -> str {
+    let last = last_lines(v.failed_out, 20);
+    if (base_failed && sandbox_refused(v.failed_out) && sandbox_refused(base_out)) {
+        return "couldn't check: " + v.t.test_cmd + " needs something the check's sandbox refuses, and fails the same way without the changes\n" + last;
+    }
+    let failed = "failed: " + v.t.test_cmd + " exited " + str(v.failed_code) + "\n";
+    if (base_failed) { return failed + "It also fails without the changes, so look at what was already broken.\n" + last; }
+    return failed + last;
+}
+
+// verify.log for a test that failed: its own output, then the base's.
+fn both_outputs(own: str, base: str) -> str {
+    let mut log = own;
+    if (log != "" && !str_ends_with(log, "\n")) { log = log + "\n"; }
+    return log + "--- the same test without the changes ---\n" + base;
 }
 
 // Check task t here and wait for the verdict (agentNet verify, when no

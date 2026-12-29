@@ -140,15 +140,36 @@ once; more wait their turn:
 
 1. It clones the repo at the base commit and applies `changes.diff` with
    `git apply --index`. A diff that doesn't apply fails the check.
-2. It runs the test command at the clone's root with `sh -c`. Exit 0 passes;
-   anything else fails, and the verdict keeps the last 20 lines of output.
+2. It runs the test command at the clone's root with `sh -c`. Exit 0 passes,
+   and a test that runs out of time fails.
+3. When the test exits with anything else, it runs once more without the
+   changes: the same command, limits and test ports, in a second clone at the
+   base commit in the same home.
 
-Setting up has 10 minutes and the test 20. The full output goes to
-`~/.agentnet/tasks/<id>/verify.log`. `agentNet verify <id>` runs the check
-again by hand.
+The second run decides what a failing test means:
 
-The check ends when the test command does, and anything it left running is
-killed.
+| Without the changes | Verdict |
+|---|---|
+| It passes | `failed: <command> exited <code>` |
+| It fails too | the same, and a second line says it also fails without the changes |
+| It fails too, and both outputs have "operation not permitted" in them | `couldn't check: <command> needs something the check's sandbox refuses, and fails the same way without the changes` |
+| It can't be set up, or runs out of time | `failed: <command> exited <code>` |
+
+Each verdict ends with the last 20 lines of the task's own run. "Couldn't
+check" is neither passed nor failed: the sandbox refused something the test
+needs, such as a random localhost port, so the check can't tell whether the
+changes work. `agentNet status` and `agentNet stats` show it as `unsure`. A
+line about xcrun's cache (`xcrun_db`) doesn't count: Apple's make and cc print
+it on every run in the sandbox and work without that cache.
+
+Setting up has 10 minutes and the test 20, and so do the second clone and the
+second run. The full output goes to `~/.agentnet/tasks/<id>/verify.log`: the
+task's own, then, if there was a second run, a line
+`--- the same test without the changes ---` and that run's.
+`agentNet verify <id>` runs the check again by hand.
+
+A run of the test ends when the test command does, and anything it left
+running is killed.
 
 The test runs with HOME set to the check's own folder and the same limits as a
 worker, so it can't use anything under your home: no pip, npm or cargo caches
@@ -198,6 +219,7 @@ Some failures are handled without the boss:
 2026-12-21T21:50:25.242Z task 1 passed its check
 2026-12-21T21:51:06.898Z task 2 failed its check: grep -q good README.md exited 1
 <time> task 3 is done but wasn't checked: the task has no test command
+<time> task 3 couldn't be checked: make test needs something the check's sandbox refuses, and fails the same way without the changes
 <time> task 4 (w1) failed: <reason>
 <time> task 5 (w1) needs an answer: <first line of the question>
 <time> task 6 (w1) is stalled: 5 min of thinking without using a tool; it's started again if that goes on
@@ -259,8 +281,8 @@ with `partial.diff` applied and the handoff note in its prompt.
 | One worker run | 30 minutes, continued once |
 | Thinking without using a tool | 5 minutes to the boss's warning, 8 to a restart |
 | Making the workspace | 10 minutes |
-| Setting up the check | 10 minutes |
-| The test command | 20 minutes |
+| Setting up the check | 10 minutes, and again for a second run |
+| The test command | 20 minutes, and again for a second run |
 | Connection retries | 5 tries, waiting 30 s, 1, 2 and 4 min |
 | Crash retries | 3 tries, waiting 5 s and 10 s |
 | Tries at starting a task | 2, the first one pausing the worker for 30 minutes |

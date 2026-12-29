@@ -80,10 +80,11 @@ fn excerpt(s: str, max: int) -> str {
     return substr(t, 0, cut) + "...";
 }
 
-// The check's verdict in one word (passed, failed, skipped). A done task
-// with no verdict yet is being checked while the service runs, and waits
-// for the next start otherwise.
+// The check's verdict in one word (passed, failed, skipped, or unsure for
+// "couldn't check"). A done task with no verdict yet is being checked while
+// the service runs, and waits for the next start otherwise.
 fn verdict_word(state: str, verify: str, service_up: bool) -> str {
+    if (str_starts_with(verify, "couldn't check")) { return "unsure"; }
     if (verify != "") {
         let mut end = 0;
         while (end < len(verify) && end < 12 && verify[end] != ':' && verify[end] > 32) { end = end + 1; }
