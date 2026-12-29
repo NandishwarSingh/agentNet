@@ -18,7 +18,7 @@ import "cli.simp";
 import "workers.simp";
 
 fn boss_kinds() -> str {
-    return "'verified', 'verify-failed', 'verify-skipped', 'verify-unsure', 'failed', 'needs-input', 'worker-down', 'worker-free', 'stalled'";
+    return "'verified', 'verify-failed', 'verify-skipped', 'verify-unsure', 'failed', 'needs-input', 'worker-down', 'worker-free', 'stalled', 'asks', 'held', 'project'";
 }
 
 fn first_line(s: str) -> str {
@@ -70,6 +70,9 @@ fn event_line(at: int, kind: str, task_id: int, worker: str, detail_in: str) -> 
     else if (kind == "failed") { what = "failed: " + first_line(detail); }
     else if (kind == "needs-input") { what = "needs an answer: " + first_line(detail); }
     else if (kind == "stalled") { what = "is stalled: " + detail; }
+    else if (kind == "asks") { what = "asks, and goes on meanwhile: " + detail; }
+    else if (kind == "held") { what = "waits for you to look at " + detail; }
+    else if (kind == "project") { return printable(utc_iso(at) + " " + detail); }
     else if (kind == "worker-down") { return printable(utc_iso(at) + " worker " + worker + " is down: " + first_line(detail)); }
     else if (kind == "worker-free") { return printable(utc_iso(at) + " worker " + worker + " is free: nothing is queued for it"); }
     else { what = kind + ": " + first_line(detail); }

@@ -27,7 +27,7 @@ def make_git_repo(folder, files, branch="commit0_combined"):
     os.makedirs(folder, exist_ok=True)
     run(["git", "init", "--quiet"], cwd=folder)
     run(["git", "-C", folder, "config", "user.name", "bench"])
-    run(["git", "-C", folder, "config", "user.email", "bench@example.invalid"])
+    run(["git", "-C", folder, "config", "user.email", "bench@localhost"])
     if branch:
         run(["git", "-C", folder, "checkout", "--quiet", "-b", branch])
     for rel, text in files.items():
@@ -36,8 +36,8 @@ def make_git_repo(folder, files, branch="commit0_combined"):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
     run(["git", "-C", folder, "add", "-A"])
-    env = dict(os.environ, GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@example.invalid",
-               GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@example.invalid")
+    env = dict(os.environ, GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@localhost",
+               GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@localhost")
     r = run(["git", "-C", folder, "commit", "--quiet", "--no-gpg-sign", "-m", "first"], env=env)
     if r.returncode != 0:
         raise AssertionError("git commit failed: " + r.stderr)

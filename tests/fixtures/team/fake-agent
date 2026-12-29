@@ -478,6 +478,20 @@ def fail(message):
     return 2
 
 
+def next_script(home, name, prompt):
+    """scripts/<name>.jsonl; its nth run uses <name>.<n>.jsonl if that's there.
+    Every prompt is kept in runs/<name>.<n>.prompt."""
+    runs = os.path.join(home, "runs")
+    os.makedirs(runs, exist_ok=True)
+    n = 1
+    while os.path.exists(os.path.join(runs, "%s.%d.prompt" % (name, n))):
+        n += 1
+    with open(os.path.join(runs, "%s.%d.prompt" % (name, n)), "w", encoding="utf-8") as f:
+        f.write(prompt)
+    own = os.path.join(home, "scripts", "%s.%d.jsonl" % (name, n))
+    return own if os.path.exists(own) else os.path.join(home, "scripts", name + ".jsonl")
+
+
 def main():
     mode = "claude" if "claude" in os.path.basename(sys.argv[0]).lower() else "command-code"
     args = sys.argv[1:]
@@ -503,9 +517,13 @@ def main():
 
     hooks = load_hooks(mode, args, home)
     names = re.findall(r"script:([A-Za-z0-9_-]+)", prompt)
-    if not names:
+    if names:
+        name = names[-1]
+    elif last_option(args, "--resume") or last_option(args, "-r"):
+        name = "resume"
+    else:
         return fail("fake-agent: no script: name in prompt")
-    script_path = os.path.join(home, "scripts", names[-1] + ".jsonl")
+    script_path = next_script(home, name, prompt)
     try:
         with open(script_path, "r", encoding="utf-8") as f:
             lines = [line for line in f if line.strip()]

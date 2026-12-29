@@ -48,6 +48,9 @@ grep -q 'The boss looked at the last attempt and answered:' "$AGENTNET_HOME/boxe
 grep -q 'followup-saw-previous' "$AGENTNET_HOME/boxes/w2/agentnet/tasks/1/repo/README.md" && ok "and starts from the earlier changes" || no "fallback start"
 "$bin" task "fake:hang" --repo "$repo" > /dev/null
 wait_for 10 '[ "$(state 2)" = running ]'
-if "$bin" answer 2 "x" > /dev/null 2>&1; then no "a running task can't be answered"; else ok "a running task can't be answered"; fi
+"$bin" answer 2 "use tabs" 2>&1 | grep -q "gets it at its next step" && grep -q "use tabs" "$AGENTNET_HOME"/tasks/2/mail/in/note-*.txt && ok "a running task is told what the boss says" || no "an answer to a running task"
+db "INSERT INTO tasks (repo, base, instructions, state, created_at, want_worker) SELECT repo, base, instructions, 'queued', created_at, 'gone' FROM tasks WHERE id = 1"
+if "$bin" answer "$(db "SELECT max(id) FROM tasks")" "x" > /dev/null 2>&1; then no "a queued task can't be answered"; else ok "a queued task can't be answered"; fi
+db "DELETE FROM tasks WHERE want_worker = 'gone'"
 "$bin" down > /dev/null
 exit $fail

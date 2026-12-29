@@ -34,8 +34,13 @@ fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list
 }
 
 fn job_start_env(home: str, port_lo: int, extra_read: list str, vars: list str, cmd: list str, limit_ms: int) -> (Job, error) {
+    let (j, e) = job_start_with(home, port_lo, extra_read, list str, vars, cmd, limit_ms);
+    return j, e;
+}
+
+fn job_start_with(home: str, port_lo: int, extra_read: list str, extra_write: list str, vars: list str, cmd: list str, limit_ms: int) -> (Job, error) {
     let mut j = job_none();
-    let (sargs, ae) = box_args_reading(home, port_lo, extra_read, cmd);
+    let (sargs, ae) = box_args_with(home, port_lo, extra_read, extra_write, cmd);
     if (ae != ok) { return j, ae; }
     let mut o = proc_opts();
     o.stderr_pipe = true;

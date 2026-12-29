@@ -29,10 +29,18 @@ fn usage() -> str {
         "                        queue a task\n" +
         "  task \"<question>\" --research [--worker <name>] ...\n" +
         "                        queue a question to answer from the web; every quote is checked against its page\n" +
+        "  project new <name> --repo <path> [--test \"<cmd>\"] [--setup \"<cmd>\"] \"<goal>\"\n" +
+        "                        start a project that several workers build together\n" +
+        "  project [<name> [diff|decide|learned|set|close] ...]\n" +
+        "                        the projects, one of them, what it made, or settle something for its workers\n" +
+        "  task \"<instructions>\" --project <name> [--title \"<title>\"] [--after <task>,<task>] ...\n" +
+        "                        queue a piece of a project\n" +
+        "  landing <id> let-in|turn-down \"<why>\"\n" +
+        "                        decide about a part that's held for you\n" +
         "  wait <task>... [--all]  return when one needs you, or with --all when every one is over\n" +
         "  tasks [--state <state>]  the tasks and where each stands\n" +
         "  cancel <task>         cancel a task\n" +
-        "  answer <task> \"<text>\"  answer a task, or send it back with feedback\n" +
+        "  answer <task> \"<text>\"  answer a task, tell a running one something, or send it back with feedback\n" +
         "  verify <task>         check a done task's work again\n" +
         "  status [--watch]      workers, tasks and the queue; --watch redraws it every second\n" +
         "  logs <task>           a task's output so far\n" +

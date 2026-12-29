@@ -69,7 +69,7 @@ fn test_package() {
     risks("on one line", new_file("package.json", "100644", 1, "+{\"name\":\"a\",\"scripts\":{\"zz\":\"zz\"},\"dependencies\":{\"b\":\"file:../b\"}}\n"));
     risks("a key in disguise", file_at("package.json", 1, 2, 3, head + "+  \"\\u0073cripts\": { \"zz\": \"zz\" },\n"));
     risks("a script removed", file_at("package.json", 1, 5, 4, head + "   \"scripts\": {\n-    \"postinstall\": \"x\",\n     \"test\": \"jest\"\n"));
-    let (far, _) = str_split("git+https://example.com/a.git git@example.com:a/b.git github:a/b a/b https://example.com/a.tgz file:../a ../a", " ");
+    let (far, _) = str_split("git+https://example.com/a.git git@localhost:a/b.git github:a/b a/b https://example.com/a.tgz file:../a ../a", " ");
     let mut found = 0;
     for (i in 0..len(far)) {
         let rs = risks_in(file("package.json", 1, 2, "   \"dependencies\": {\n+    \"b\": \"" + far[i] + "\",\n"));

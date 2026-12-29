@@ -27,10 +27,14 @@ struct RunOpts {
     dir: str,        // folder inside the worker's home to run in, "" for the home
     timeout_ms: int,
     log_path: str,   // where the event stream is appended, "" for none
+    hook: str,       // agentNet's own path when its hooks run around every tool (hook.simp), "" for none
+    reads: list str, // folders the run may read besides its home
+    writes: list str, // and folders it may write in
 }
 
 fn run_opts() -> RunOpts {
-    return RunOpts { kind: kind_command_code(), max_turns: 100, model: "", effort: "", resume: "", dir: "", timeout_ms: 1800000, log_path: "" };
+    return RunOpts { kind: kind_command_code(), max_turns: 100, model: "", effort: "", resume: "", dir: "", timeout_ms: 1800000, log_path: "",
+        hook: "", reads: list str, writes: list str };
 }
 
 struct RunResult {
@@ -246,6 +250,19 @@ fn run_handle_none() -> RunHandle {
         commands: map str CommandLog, kept: map int KeptUpdate, next_kept: 0, result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
 }
 
+// Text as one word of a shell command.
+fn sh_word(s: str) -> str { return "'" + str_replace(s, "'", "'\\''") + "'"; }
+
+// The "hooks" setting of both programs: agentNet runs before and after every
+// tool. Only Claude Code reads it from the command line; for Command Code
+// it's in the worker's home (hook_settings_script).
+fn hooks_json(exe: str, repo: str) -> str {
+    let cmd = sh_word(exe) + " hook ";
+    let one = "[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"command\",\"timeout\":60,\"command\":";
+    return "{\"PreToolUse\":" + one + json_quote(cmd + "before " + sh_word(repo)) + "}]}]," +
+        "\"PostToolUse\":" + one + json_quote(cmd + "after " + sh_word(repo)) + "}]}]}";
+}
+
 fn command_code_run_cmd(prompt: str, o: RunOpts) -> list str {
     let mut cmd = list str;
     push(cmd, "command-code");
@@ -289,7 +306,9 @@ fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (Ru
         push(full, o.dir);
     }
     for (i in 0..len(cmd)) { push(full, cmd[i]); }
-    let (sargs, ae) = box_args_reading(home, port_lo, prog.reads, full);
+    let mut reads = prog.reads;
+    for (i in 0..len(o.reads)) { push(reads, o.reads[i]); }
+    let (sargs, ae) = box_args_with(home, port_lo, reads, o.writes, full);
     if (ae != ok) { return h, ae; }
     let mut po = proc_opts();
     po.stderr_pipe = true;

@@ -1,10 +1,10 @@
 first open: true
-tables: boss events runs schema_migrations service settings tasks workers
-migrations recorded: 16
+tables: boss decisions events landings lessons notes projects runs schema_migrations service settings task_after tasks touches workers
+migrations recorded: 17
 second run: applied 0, ok true
-tables unchanged: boss events runs schema_migrations service settings tasks workers
+tables unchanged: boss decisions events landings lessons notes projects runs schema_migrations service settings task_after tasks touches workers
 failing migration: applied 0, error true
-after the failure: boss events runs schema_migrations service settings tasks workers
-migrations recorded: 16
+after the failure: boss decisions events landings lessons notes projects runs schema_migrations service settings task_after tasks touches workers
+migrations recorded: 17
 journal mode: true
 cleaned up: true

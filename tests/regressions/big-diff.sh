@@ -1,13 +1,13 @@
 #!/bin/sh
-# There was no limit on a collected diff: an unignored node_modules was read
+# There was no limit on a collected diff: an unignored packages was read
 # into the service's memory and saved.
 name=big-diff
 . "$(dirname "$0")/lib.sh"
 worker w1 <<'CC'
 #!/bin/sh
 case "$2" in
-    *tidy*) rm -rf node_modules; echo tidy >> README.md ;;
-    *) mkdir node_modules; for i in 1 2 3 4 5 6 7 8; do head -c 8000000 /dev/urandom > node_modules/$i.bin; done ;;
+    *tidy*) rm -rf packages; echo tidy >> README.md ;;
+    *) mkdir packages; for i in 1 2 3 4 5 6 7 8; do head -c 8000000 /dev/urandom > packages/$i.bin; done ;;
 esac
 cat "$HOME/fixtures/simple.ndjson"
 CC

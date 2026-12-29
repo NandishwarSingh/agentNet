@@ -28,6 +28,11 @@ fn ws_repo(home: str, id: int) -> str {
 // apply when there are saved changes to start from.
 
 fn ws_job(w: Worker, reads: list str, script: str, args: list str, limit_ms: int) -> (Job, error) {
+    let (j, e) = ws_job_writing(w, reads, list str, script, args, limit_ms);
+    return j, e;
+}
+
+fn ws_job_writing(w: Worker, reads: list str, writes: list str, script: str, args: list str, limit_ms: int) -> (Job, error) {
     let mut cmd = list str;
     push(cmd, "/bin/sh");
     push(cmd, "-c");
@@ -35,7 +40,7 @@ fn ws_job(w: Worker, reads: list str, script: str, args: list str, limit_ms: int
     push(cmd, "sh");
     push(cmd, args[0]);
     for (i in 1..len(args)) { push(cmd, args[i]); }
-    let (j, e) = job_start(w.sandbox, w.port_lo, w.name, reads, cmd, limit_ms);
+    let (j, e) = job_start_with(w.sandbox, w.port_lo, reads, writes, box_env(w.name, w.sandbox, w.port_lo), cmd, limit_ms);
     return j, e;
 }
 

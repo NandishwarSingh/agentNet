@@ -12,6 +12,10 @@ import "workspace.simp";
 import "service.simp";
 import "procs.simp";
 import "../.toolchain/simple/lib/strings.simp";
+import "paths.simp";
+import "wait.simp";
+import "brain.simp";
+import "mail.simp";
 
 // The task running on `name`, if any.
 fn running_task_on(db: Db, name: str) -> (Task, bool) {
@@ -87,8 +91,19 @@ fn answer_task(db: Db, id: int, text: str) -> (str, error) {
     let (t, found, ge) = task_get(db, id);
     if (ge != ok) { return "", ge; }
     if (!found) { return "", fail("no task " + str(id)); }
+    if (t.state == "running") {
+        let (dir, _de) = state_dir();
+        let (q, asked) = open_question(db, id);
+        let mut kind = "boss";
+        let mut said = "From the main session: " + str_trim(text);
+        if (asked) { kind = "answer"; said = "You asked: " + plain_line(q, 300) + "\nThe main session answers: " + str_trim(text); }
+        let ne = note_send(db, dir, id, kind, said);
+        if (ne != ok) { return "", ne; }
+        if (asked) { let _e = event_add(db, "answered", id, t.worker, plain_line(text, 200)); }
+        return t.worker + " gets it at its next step, before it writes anything else", ok;
+    }
     if (t.state != "needs-input" && t.state != "failed" && t.state != "done") {
-        return "", fail("task " + str(id) + " is " + t.state + "; only a task that needs input, failed or is done can be answered");
+        return "", fail("task " + str(id) + " is " + t.state + "; a task can be answered while it runs, needs input, failed or is done");
     }
     let mut sticky = "";
     if (t.worker != "" && t.session != "") {

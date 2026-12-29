@@ -34,6 +34,8 @@ import "fleet.simp";
 import "procs.simp";
 import "sandbox.simp";
 import "work.simp";
+import "team.simp";
+import "brain.simp";
 
 extern fn getpid() -> i32;
 extern fn setsid() -> i32;
@@ -116,7 +118,7 @@ fn begin_verify(db: Db, dir: str, verifies_in: list Verify, id: int, port_lo: in
 // or left from before a restart.
 fn unverified(db: Db) -> list int {
     let mut ids = list int;
-    let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'done' AND verify = '' ORDER BY id");
+    let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE state = 'done' AND verify = '' AND project_id = 0 ORDER BY id");
     if (pe != ok) { return ids; }
     while (true) {
         let (rc, se) = step(st);
@@ -127,21 +129,73 @@ fn unverified(db: Db) -> list int {
     return ids;
 }
 
+// The first block of the checks' test ports that nothing uses, or 0.
+fn free_check_ports(verifies: list Verify, lines: list Line, warms: list Warm) -> int {
+    for (n in 0..verify_slots()) {
+        let p = verify_port_lo() + n * port_block_size();
+        let mut taken = false;
+        for (k in 0..len(verifies)) { if (verifies[k].port_lo == p) { taken = true; } }
+        for (k in 0..len(lines)) { if (lines[k].port_lo == p) { taken = true; } }
+        for (k in 0..len(warms)) { if (warms[k].port_lo == p) { taken = true; } }
+        if (!taken) { return p; }
+    }
+    return 0;
+}
+
+// Projects: put finished tasks' last parts on the line, and start the
+// landings that are due.
+fn begin_lines(db: Db, dir: str, verifies: list Verify, lines_in: list Line, warms: list Warm) -> list Line {
+    let mut lines = lines_in;
+    last_parts(db, dir);
+    let due = due_landings(db);
+    for (i in 0..len(due)) {
+        let (t, found, ge) = task_get(db, due[i].task_id);
+        if (ge != ok) { continue; }
+        if (!found || t.state == "cancelled") { let _s = landing_set(db, due[i].id, "refused", "the task was cancelled"); continue; }
+        let port = free_check_ports(verifies, lines, warms);
+        if (port == 0) { break; }
+        let (x, going) = line_start(db, dir, due[i], port);
+        if (going) { push(lines, x); }
+    }
+    return lines;
+}
+
+// Projects' warm copies: make the ones that are due, delete old ones.
+fn begin_warms(db: Db, dir: str, verifies: list Verify, lines: list Line, warms_in: list Warm) -> list Warm {
+    let mut warms = warms_in;
+    let ps = projects_by(db, "WHERE state = 'open' ORDER BY id");
+    for (i in 0..len(ps)) {
+        let mut busy = false;
+        for (k in 0..len(warms)) { if (warms[k].project_id == ps[i].id) { busy = true; } }
+        if (busy) { continue; }
+        let port = free_check_ports(verifies, lines, warms);
+        if (port == 0) { break; }
+        if (warm_due(ps[i])) {
+            let (w, e) = warm_start(dir, ps[i], port);
+            if (e == ok) { push(warms, w); }
+            else { project_set(db, ps[i].id, "warm_error", e.msg); }
+            continue;
+        }
+        let old = warm_old(db, dir, ps[i], lines);
+        if (old == 0) { continue; }
+        let home = warm_home(dir, ps[i].id, old);
+        let (real, re) = real_path(home);
+        if (re != ok) { continue; }
+        let (j, e) = clear_start(real, port);
+        if (e == ok) { push(warms, Warm { project_id: ps[i].id, n: old, tip: "", stage: "clear", job: j, port_lo: port, home: real }); }
+    }
+    return warms;
+}
+
 // Start the checks that are due, as far as there are free port blocks.
-fn begin_checks(db: Db, dir: str, verifies_in: list Verify) -> list Verify {
+fn begin_checks(db: Db, dir: str, verifies_in: list Verify, lines: list Line, warms: list Warm) -> list Verify {
     let mut verifies = verifies_in;
     let due = unverified(db);
     for (i in 0..len(due)) {
         let mut under_way = false;
         for (k in 0..len(verifies)) { if (verifies[k].task_id == due[i] && verifies[k].stage != "clear") { under_way = true; } }
         if (under_way) { continue; }
-        let mut port = 0;
-        for (n in 0..verify_slots()) {
-            let p = verify_port_lo() + n * port_block_size();
-            let mut taken = false;
-            for (k in 0..len(verifies)) { if (verifies[k].port_lo == p) { taken = true; } }
-            if (!taken && port == 0) { port = p; }
-        }
+        let port = free_check_ports(verifies, lines, warms);
         if (port == 0) { break; }
         verifies = begin_verify(db, dir, verifies, due[i], port);
     }
@@ -291,6 +345,10 @@ fn cmd_serve(args: list str) -> int {
     let mut known = known_workers(db);
     let mut active = recover_running(db, dir, list Active, "requeued after a restart");
     let mut verifies = list Verify;
+    let mut lines = list Line;
+    let mut warms = list Warm;
+    // landings that were being checked when the last service ended
+    let _lr = db_exec(db, "UPDATE landings SET state = 'waiting' WHERE state = 'checking'");
     let mut lc = login_check_none();
     let mut stop = 0;
     while (stop == 0) {
@@ -299,7 +357,9 @@ fn cmd_serve(args: list str) -> int {
         active = handle_removals(db, dir, active);
         active = handle_cancels(db, dir, active);
         active = watch_stalls(db, dir, active);
-        verifies = begin_checks(db, dir, drop_stale_checks(db, verifies));
+        verifies = begin_checks(db, dir, drop_stale_checks(db, verifies), lines, warms);
+        lines = begin_lines(db, dir, verifies, lines, warms);
+        warms = begin_warms(db, dir, verifies, lines, warms);
         active = recover_running(db, dir, active, "requeued: the end of its run couldn't be recorded");
         let (assigned, known_now) = assign(db, dir, active, known);
         active = assigned;
@@ -316,6 +376,15 @@ fn cmd_serve(args: list str) -> int {
         }
         // the login check's pipes come last; verifies grows below, so keep
         // where they are now
+        let team_at = len(fds);
+        for (k in 0..len(lines)) {
+            push(fds, lines[k].job.out_fd);
+            push(fds, lines[k].job.err_fd);
+        }
+        for (k in 0..len(warms)) {
+            push(fds, warms[k].job.out_fd);
+            push(fds, warms[k].job.err_fd);
+        }
         let login_at = len(fds);
         if (lc.running) {
             push(fds, lc.job.out_fd);
@@ -356,6 +425,26 @@ fn cmd_serve(args: list str) -> int {
                 push(vstill, v);
             }
         }
+        let seen = len(rev) >= login_at && pe == ok;
+        let mut lstill = list Line;
+        for (k in 0..len(lines)) {
+            let mut x = lines[k];
+            if (seen) { x.job = job_step(x.job, rev[team_at + 2 * k], rev[team_at + 2 * k + 1]); }
+            if (job_open(x.job) && !job_late(x.job)) { push(lstill, x); continue; }
+            let (x2, going) = line_advance(db, dir, x);
+            if (going) { push(lstill, x2); }
+        }
+        let warm_at = team_at + 2 * len(lines);
+        let mut wstill = list Warm;
+        for (k in 0..len(warms)) {
+            let mut w = warms[k];
+            if (seen) { w.job = job_step(w.job, rev[warm_at + 2 * k], rev[warm_at + 2 * k + 1]); }
+            if (job_open(w.job) && !job_late(w.job)) { push(wstill, w); continue; }
+            let (w2, going) = warm_advance(db, dir, w);
+            if (going) { push(wstill, w2); }
+        }
+        lines = lstill;
+        warms = wstill;
         if (lc.running) {
             if (len(rev) > login_at + 1 && pe == ok) { lc.job = job_step(lc.job, rev[login_at], rev[login_at + 1]); }
             if (!job_open(lc.job) || job_late(lc.job)) { lc = login_check_end(db, dir, lc); }
@@ -366,6 +455,8 @@ fn cmd_serve(args: list str) -> int {
         if (se == ok) { stop = sig; }
     }
     stop_verifies(verifies);
+    for (k in 0..len(lines)) { let _k = job_stop(lines[k].job, 9); let (_j, _c) = job_finish(lines[k].job); }
+    for (k in 0..len(warms)) { let _k = job_stop(warms[k].job, 9); let (_j, _c) = job_finish(warms[k].job); }
     if (lc.running) { let _k = job_stop(lc.job, 9); let (_j, _c) = job_finish(lc.job); }
     slog(dir, "stopping on signal " + str(stop) + " with " + str(len(active)) + " task(s) running");
     stop_all(db, dir, active);
@@ -378,7 +469,7 @@ fn cmd_serve(args: list str) -> int {
 fn pass_env() -> list str {
     let mut e = list str;
     let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS",
-        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS"];
+        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS", "AGENTNET_QUIET_MS", "AGENTNET_PIECE_MS", "AGENTNET_WARM_MS"];
     for (i in 0..len(names)) {
         let (v, has) = env(names[i]);
         if (names[i] == "AGENTNET_HOME" && has) {

@@ -163,7 +163,7 @@ fn logged_in(kind: str, out: str, code: int) -> bool {
 // Claude Code also reads instructions from the folders above the repo. In a
 // worker's home those are writable by the code of every task it has run, so
 // they're excluded here, on the command line, where no task can change it.
-fn claude_settings(home: str, repo: str) -> str {
+fn claude_settings(home: str, repo: str, hook: str) -> str {
     let mut skip = list str;
     let mut d = repo;
     while (len(d) > len(home)) {
@@ -175,7 +175,9 @@ fn claude_settings(home: str, repo: str) -> str {
         push(skip, json_quote(d + "/CLAUDE.local.md"));
         push(skip, json_quote(d + "/.claude/**"));
     }
-    return "{\"claudeMdExcludes\":[" + str_join(skip, ",") + "]}";
+    let mut hooks = "";
+    if (hook != "") { hooks = ",\"hooks\":" + hooks_json(hook, repo); }
+    return "{\"claudeMdExcludes\":[" + str_join(skip, ",") + "]" + hooks + "}";
 }
 
 fn claude_run_cmd(exe: str, home: str, prompt: str, o: RunOpts) -> list str {
@@ -192,7 +194,7 @@ fn claude_run_cmd(exe: str, home: str, prompt: str, o: RunOpts) -> list str {
     push(cmd, "--setting-sources");
     push(cmd, "project");
     push(cmd, "--settings");
-    push(cmd, claude_settings(home, o.dir));
+    push(cmd, claude_settings(home, o.dir, o.hook));
     if (o.model != "") { push(cmd, "--model"); push(cmd, o.model); }
     if (o.effort != "") { push(cmd, "--effort"); push(cmd, o.effort); }
     if (o.resume != "") { push(cmd, "--resume"); push(cmd, o.resume); }

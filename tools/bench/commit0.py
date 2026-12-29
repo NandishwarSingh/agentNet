@@ -153,12 +153,12 @@ def prepare(name, folder):
         copy_tree_without_git(clone, folder)
 
     add_venv_ignore(folder)
-    env = dict(os.environ, GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@example.invalid",
-               GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@example.invalid")
+    env = dict(os.environ, GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@localhost",
+               GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@localhost")
     run_checked(["git", "init", "--quiet"], cwd=folder, env=env, what="git init")
     run_checked(["git", "-C", folder, "config", "user.name", "bench"], env=env,
                 what="setting git user name")
-    run_checked(["git", "-C", folder, "config", "user.email", "bench@example.invalid"],
+    run_checked(["git", "-C", folder, "config", "user.email", "bench@localhost"],
                 env=env, what="setting git user email")
     run_checked(["git", "-C", folder, "add", "-A"], env=env, what="staging base files")
     run_checked(["git", "-C", folder, "commit", "--quiet", "--no-gpg-sign",

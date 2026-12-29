@@ -1,0 +1,192 @@
+// A task as a piece of a project (brain.simp): the workspace it runs in,
+// what its worker is told, and how what it made is collected. It differs
+// from a task on its own in that the workspace follows the team branch
+// while the worker works (hook.simp), and what it makes goes onto that
+// branch in parts (team.simp).
+//
+// Every task has a mail folder and the hooks, a piece or not: a message
+// from the boss reaches any worker in the middle of its run.
+
+import "../.toolchain/simple/lib/bytes.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/json.simp";
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "brain.simp";
+import "cli.simp";
+import "jobs.simp";
+import "mail.simp";
+import "procs.simp";
+import "runner.simp";
+import "claude.simp";
+import "sandbox.simp";
+import "tasks.simp";
+import "team.simp";
+import "workers.simp";
+import "workspace.simp";
+
+// The mail folder as the sandbox knows it: a real path.
+fn mail_real(dir: str, id: int) -> str {
+    let (m, e) = real_path(mail_dir(dir, id));
+    if (e != ok) { return mail_dir(dir, id); }
+    return m;
+}
+
+// What every command on this task's workspace may read besides the worker's
+// home. The team repository is where the copy's git objects are.
+fn ws_reads(db: Db, dir: str, t: Task) -> list str {
+    let mut reads = list str;
+    let (p, found) = project_get(db, t.project_id);
+    if (found) {
+        push(reads, team_repo(dir, p.id));
+        let used = warm_used(dir, t.id);
+        if (used > 0) { push(reads, warm_home(dir, p.id, used)); }
+    }
+    push(reads, self_path());
+    push(reads, mail_real(dir, t.id));
+    return reads;
+}
+
+fn ws_writes(dir: str, t: Task) -> list str {
+    let mut writes = list str;
+    push(writes, mail_real(dir, t.id) + "/out");
+    return writes;
+}
+
+// Does this task start from changes an earlier run left? They're a diff
+// against t.base, so that stays; otherwise a piece starts from the team's
+// newest commit.
+fn has_saved_changes(db: Db, dir: str, t: Task) -> bool {
+    if (path_exists(task_dir(dir, t.id) + "/partial.diff")) { return true; }
+    if (t.answer == "" || !path_exists(task_dir(dir, t.id) + "/changes.diff")) { return false; }
+    // what has landed is on the branch, and mustn't go on top of it again
+    return t.project_id == 0 || len(landings_by(db, "WHERE task_id = " + str(t.id) + " AND last = 1 AND state = 'landed'")) == 0;
+}
+
+// The workspace of a piece: a copy of the project at t.base.
+fn ws_copy_start(db: Db, dir: str, w: Worker, t: Task, p: Project) -> (Job, error) {
+    let _w = write_file(task_dir(dir, t.id) + "/warm", str(p.warm));
+    let script = copy_script() + "g remote remove origin 2>/dev/null || true";
+    let (j, e) = job_start(w.sandbox, w.port_lo, w.name, ws_reads(db, dir, t), sh_cmd(script, copy_args(dir, p, ws_repo(w.sandbox, t.id), t.base)), 1200000);
+    return j, e;
+}
+
+// The last step of every workspace: agentNet's own files stay out of the
+// diff, the hooks find the mail folder, and the worker's program calls them.
+// Command Code reads its hooks from the worker's home, which any task's
+// code can write, so they're written again before every run.
+fn ws_hands_start(db: Db, dir: str, w: Worker, t: Task) -> (Job, error) {
+    let repo = ws_repo(w.sandbox, t.id);
+    let mut args = list str;
+    push(args, repo);
+    push(args, mail_real(dir, t.id));
+    push(args, self_path());
+    push(args, hooks_json(self_path(), repo));
+    let mut script = "cd \"$1\"; for x in .commandcode/ .claude/settings.local.json __pycache__/ '*.pyc' .pytest_cache/ .mypy_cache/ .ruff_cache/ node_modules/ .DS_Store; do grep -qxF \"$x\" .git/info/exclude 2>/dev/null || { mkdir -p .git/info; echo \"$x\" >> .git/info/exclude; }; done; " +
+        "rm -rf .git/agentnet; mkdir -p .git/agentnet \"$HOME/.local/bin\"; printf '%s' \"$2\" > .git/agentnet/mail; printf '%s' \"$1\" > .git/agentnet/repo; ln -sfn \"$3\" \"$HOME/.local/bin/agentNet\"; ";
+    if (w.kind == kind_command_code()) { script = script + "\"$3\" set-hooks \"$HOME/.commandcode/settings.json\" \"$4\""; }
+    let (j, e) = ws_job(w, ws_reads(db, dir, t), script, args, 60000);
+    return j, e;
+}
+
+// agentNet set-hooks <settings file> <hooks>: put agentNet's hooks in a
+// settings file, keeping its other settings. Hooks that were there go: a
+// task's code could have left them.
+fn cmd_set_hooks(args: list str) -> int {
+    if (len(args) != 2) { return usage_error("set-hooks is for the service"); }
+    let mut parts = list str;
+    let (old, re) = read_file(args[0]);
+    if (re == ok) {
+        let (nodes, root, pe) = json_parse(old);
+        if (pe == ok && json_kind(nodes, root) == json_kind_object()) {
+            let mut v = nodes[root].first_child;
+            while (v != -1) {
+                let nd = nodes[v];
+                if (nd.key != "hooks") { push(parts, "\"" + nd.key + "\":" + json_stringify(nodes, v)); }
+                v = nd.next_sibling;
+            }
+        }
+    }
+    push(parts, "\"hooks\":" + args[1]);
+    let _m = mkdir_p(parent_dir(args[0]));
+    // a link here would send the write somewhere else in the home, no
+    // further: this runs in the worker's sandbox
+    let we = write_file(args[0], "{" + str_join(parts, ",") + "}\n");
+    if (we != ok) { eprint("agentNet set-hooks: " + we.msg); return 1; }
+    return 0;
+}
+
+// Collect what a piece's worker changed since the team commit its copy is
+// on, once more brought up to date (cmd_hand_over).
+fn hand_over_start(db: Db, dir: str, w: Worker, t: Task) -> (Job, error) {
+    let mut cmd = list str;
+    push(cmd, self_path());
+    push(cmd, "hand-over");
+    push(cmd, ws_repo(w.sandbox, t.id));
+    let (j0, e) = job_start_with(w.sandbox, w.port_lo, ws_reads(db, dir, t), ws_writes(dir, t), box_env(w.name, w.sandbox, w.port_lo), cmd, 300000);
+    let mut j = j0;
+    j.keep = 0;
+    return j, e;
+}
+
+struct HandOver {
+    word: str,   // clean, clash or notes
+    base: str,
+    tree: str,
+    text: str,   // what the worker still has to hear
+    diff: str,
+}
+
+fn hand_over_none() -> HandOver { return HandOver { word: "", base: "", tree: "", text: "", diff: "" }; }
+
+fn hand_over_end(dir: str, t: Task, j_in: Job) -> (HandOver, error) {
+    let mut o = hand_over_none();
+    let (j, code) = job_finish(j_in);
+    if (code == -1) { return o, fail("collecting the changes timed out"); }
+    if (code != 0) { return o, fail("couldn't collect the changes (exit " + str(code) + "): " + str_trim(j.err)); }
+    let nl = str_find(j.out, "\n");
+    if (nl < 0) { return o, fail("couldn't collect the changes: nothing came back"); }
+    let (cells, _se) = str_split(substr(j.out, 0, nl), " ");
+    if (len(cells) != 4) { return o, fail("couldn't collect the changes: the answer can't be read"); }
+    let n = int(cells[3]);
+    if (n < 0 || nl + 1 + n > len(j.out) || !is_commit_id(cells[1]) || !is_commit_id(cells[2])) { return o, fail("couldn't collect the changes: the answer can't be read"); }
+    o.word = cells[0];
+    o.base = cells[1];
+    o.tree = cells[2];
+    o.text = substr(j.out, nl + 1, nl + 1 + n);
+    o.diff = substr(j.out, nl + 1 + n, len(j.out));
+    // the answer came from the worker's sandbox, where its code runs too
+    if (mail_base(dir, t) != o.base) { return o, fail("couldn't collect the changes: its copy isn't on one of the team's commits"); }
+    if (len(o.diff) > diff_limit()) { return o, fail("the changes are over " + str(diff_limit() / 1000000) + " MB; are packages or build output missing from .gitignore?"); }
+    return o, ok;
+}
+
+// What the worker on a piece is told. The page about the project (brief_text)
+// is made for this piece, as short as it can be; the rest arrives as notes.
+fn piece_prompt(db: Db, p: Project, t: Task, ws: str, handoff: str) -> str {
+    let mut s = "You are one of several workers building one project together, each on a piece of it. You have your own copy of the project, at " + ws + ". " +
+        "What the others finish is merged into your copy while you work, and you're told when it touches something you rely on.\n\n" +
+        "How the team works:\n" +
+        "- Hand in every part that stands on its own as soon as it does: agentNet land \"<what it does and why>\". The others have it within minutes, and small parts rarely clash. " +
+        "They read that sentence, so say what changes for them: names, arguments, behaviour.\n" +
+        "- When you're told of a change, look at it before you write anything else, and make your part fit.\n" +
+        "- If you need a decision that isn't written down here: agentNet ask \"<question>\". Go on with what doesn't depend on it; the answer comes to you. Decide small things yourself and say what you chose.\n" +
+        "- If something surprised you that would cost the next one time too: agentNet learned \"<one sentence>\".\n" +
+        "- agentNet team shows the page below as it is now.\n" +
+        "- Change files in this copy only. Don't commit, push or change git settings: handing in does that.\n" +
+        "- Start with a rough version in files and improve it in steps, rather than working everything out first.\n";
+    if (p.test_cmd != "") { s = s + "- Every part has to pass this, at the project's root: " + p.test_cmd + "\n"; }
+    if (t.test_cmd != "" && t.test_cmd != p.test_cmd) { s = s + "- Your piece is finished when this passes too: " + t.test_cmd + "\n"; }
+    s = s + "\nThe project\n\n" + brief_text(db, p, t);
+    if (handoff != "") { s = s + "\n" + handoff + "\n"; }
+    return s + "\nWhen your piece is done, reply with a short summary of what you made and anything you couldn't do. What you haven't handed in yet is handed in then.\n\nYour piece:\n" + t.instructions;
+}
+
+// What a worker's run is continued with after its hand-over found something
+// it hasn't seen or put right.
+fn not_over_yet(o: HandOver) -> str {
+    let mut s = "Before this is finished, there's something you haven't seen. ";
+    if (o.text != "") { s = s + "It came in while you were finishing:\n" + o.text + "\n"; }
+    if (o.word == "clash") { s = s + "Some files still have <<<<<<< agentnet/yours and >>>>>>> agentnet/team lines, where your change and somebody else's are on the same lines. Put those right.\n"; }
+    return s + "Make your piece fit, check it again, and then reply with your summary.";
+}

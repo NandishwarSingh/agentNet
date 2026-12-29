@@ -1,0 +1,290 @@
+// How agentNet and a worker talk while the worker works. Each task has a
+// mail folder in agentNet's state, outside the worker's home:
+//
+//   mail/in    written by agentNet, read-only in the worker's sandbox:
+//              tip (the newest commit on the team branch), parts (what
+//              became of the parts handed in), note-<id>.txt, brief.md
+//   mail/out   written in the sandbox, by the hooks and by the commands a
+//              worker runs (hook.simp): base, reads, edits, seen, progress,
+//              land-<n>.txt and .diff, ask-<n>.txt, learned-<n>.txt
+//
+// The worker can't swap the folders for links, as they aren't in its home.
+// Inside mail/out it can write what it likes, so nothing there is trusted:
+// files are opened without following a link, read up to a limit, and what
+// they say is a worker's word.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "tasks.simp";
+import "brain.simp";
+import "workspace.simp";
+
+extern fn open(path: str, flags: i32, ..) -> i32;
+
+fn mail_dir(dir: str, id: int) -> str { return task_dir(dir, id) + "/mail"; }
+
+fn project_dir(dir: str, id: int) -> str { return dir + "/projects/" + str(id); }
+fn team_repo(dir: str, id: int) -> str { return project_dir(dir, id) + "/team.git"; }
+
+// Read a file a worker may have put there: never through a link, never
+// waiting on a pipe, and at most `max` bytes. "" when it can't be read.
+fn read_untrusted(path: str, max: int) -> str {
+    let mut nofollow = 256;   // O_NOFOLLOW and O_NONBLOCK on macOS
+    let mut nonblock = 4;
+    if (target_os() != "macos") { nofollow = 131072; nonblock = 2048; }
+    let mut fd = i32(-1);
+    unsafe { fd = open(path, i32(nofollow | nonblock)); }
+    if (int(fd) < 0) { return ""; }
+    let mut parts = list str;
+    let mut got = 0;
+    while (got < max) {
+        let mut want = max - got;
+        if (want > 1048576) { want = 1048576; }
+        let (chunk, e) = fd_read(int(fd), want);
+        if (e != ok || len(chunk) == 0) { break; }
+        push(parts, chunk);
+        got = got + len(chunk);
+    }
+    let _c = fd_close(int(fd));
+    return str_join(parts, "");
+}
+
+// Write a file so that a reader sees all of it or the one before.
+fn write_whole(path: str, text: str) -> error {
+    let we = write_file(path + ".new", text);
+    if (we != ok) { return we; }
+    return rename_path(path + ".new", path);
+}
+
+// The environment for git run by agentNet's own code: nobody's settings, no
+// prompt, and names for the commits on the team branch.
+fn git_plain_env() -> list str {
+    let mut e = list str;
+    push(e, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    push(e, "HOME=/var/empty");
+    push(e, "GIT_CONFIG_GLOBAL=/dev/null");
+    push(e, "GIT_CONFIG_NOSYSTEM=1");
+    push(e, "GIT_TERMINAL_PROMPT=0");
+    push(e, "GIT_COMMITTER_NAME=agentNet");
+    push(e, "GIT_COMMITTER_EMAIL=agentnet@localhost");
+    push(e, "LC_ALL=C");
+    return e;
+}
+
+fn is_commit_id(s: str) -> bool {
+    if (len(s) != 40) { return false; }
+    for (i in 0..len(s)) {
+        let c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { return false; }
+    }
+    return true;
+}
+
+// A mail folder for a run that starts in a fresh workspace at `base`.
+fn mail_make(dir: str, id: int, base: str) -> error {
+    let m = mail_dir(dir, id);
+    if (path_exists(m)) {
+        let re = remove_tree(m);
+        if (re != ok) { return re; }
+    }
+    let e1 = mkdir_p(m + "/in");
+    if (e1 != ok) { return e1; }
+    let e2 = mkdir_p(m + "/out");
+    if (e2 != ok) { return e2; }
+    if (base == "") { return ok; }  // not a piece of a project
+    let e3 = write_whole(m + "/in/tip", base);
+    if (e3 != ok) { return e3; }
+    return write_whole(m + "/out/base", base);
+}
+
+// Tell a running worker something. It hears it at its next step (hook.simp).
+// A task that isn't running has nobody to tell: its next run starts from a
+// brief that has the decisions, and its answers go with the prompt.
+fn note_send(db: Db, dir: str, task_id: int, kind: str, text: str) -> error {
+    let min = mail_dir(dir, task_id) + "/in";
+    if (!is_dir(min)) { return fail("task " + str(task_id) + " has no mail folder"); }
+    let mut v = list str;
+    push(v, kind);
+    push(v, text);
+    let e = db_run(db, "INSERT INTO notes (task_id, kind, text, at) VALUES (" + str(task_id) + ", ?, ?, " + str(unix_ms()) + ")", v);
+    if (e != ok) { return e; }
+    return write_whole(min + "/note-" + str(db_last_insert_rowid(db)) + ".txt", kind + "\n" + text + "\n");
+}
+
+// The project's running tasks, but for one.
+fn running_in(db: Db, project_id: int, but: int) -> list Task {
+    let mut out = list Task;
+    let ts = tasks_of(db, project_id);
+    for (i in 0..len(ts)) { if (ts[i].state == "running" && ts[i].id != but) { push(out, ts[i]); } }
+    return out;
+}
+
+fn note_all(db: Db, dir: str, project_id: int, but: int, kind: str, text: str) -> int {
+    let mut n = 0;
+    let ts = running_in(db, project_id, but);
+    for (i in 0..len(ts)) { if (note_send(db, dir, ts[i].id, kind, text) == ok) { n = n + 1; } }
+    return n;
+}
+
+// Give every running piece the team branch's newest commit and a new brief.
+fn team_refresh(db: Db, dir: str, project_id: int) {
+    let (p, found) = project_get(db, project_id);
+    if (!found) { return; }
+    let ts = running_in(db, project_id, 0);
+    for (i in 0..len(ts)) {
+        let min = mail_dir(dir, ts[i].id) + "/in";
+        if (!is_dir(min)) { continue; }
+        let _t = write_whole(min + "/tip", p.tip);
+        let _b = write_whole(min + "/brief.md", brief_text(db, p, ts[i]));
+    }
+}
+
+// What the service has already taken in from a task's mail/out.
+struct MailSeen {
+    reads: int,
+    edits: int,
+    seen: int,
+    progress: str,   // changes whenever the worker's files did
+    progress_at: int, // when it last did, or something landed, now_ms
+}
+
+fn mail_seen_new() -> MailSeen { return MailSeen { reads: 0, edits: 0, seen: 0, progress: "", progress_at: now_ms() }; }
+
+fn touch_add(db: Db, task_id: int, paths: str, kind: str) -> list str {
+    let mut fresh = list str;
+    let (lines, _se) = str_split(paths, "\n");
+    for (i in 0..len(lines)) {
+        let path = plain_line(lines[i], 400);
+        if (path == "" || i > 5000) { continue; }
+        let mut v = list str;
+        push(v, path);
+        push(v, kind);
+        let e = db_run(db, "INSERT OR IGNORE INTO touches (task_id, path, kind, at) VALUES (" + str(task_id) + ", ?, ?, " + str(unix_ms()) + ")", v);
+        if (e == ok && db_changes(db) > 0) { push(fresh, path); }
+    }
+    return fresh;
+}
+
+// Two running pieces are changing one file: tell both, once, while it's
+// still cheap to keep out of each other's way.
+fn warn_same_file(db: Db, dir: str, t: Task, paths: list str) {
+    if (len(paths) == 0) { return; }
+    let others = running_in(db, t.project_id, t.id);
+    for (i in 0..len(others)) {
+        let theirs = touched(db, others[i].id, "edit", 5000);
+        for (k in 0..len(paths)) {
+            let mut both = false;
+            for (n in 0..len(theirs)) { if (theirs[n] == paths[k]) { both = true; } }
+            if (!both) { continue; }
+            let tail = " You can both go on: keep your change to it small and hand it in early with agentNet land, and whoever is second gets the other's merged in.";
+            let _a = note_send(db, dir, t.id, "working-on", others[i].worker + " is changing " + paths[k] + " too, for piece " + str(others[i].id) + " (" + title_of(others[i]) + ")." + tail);
+            let _b = note_send(db, dir, others[i].id, "working-on", t.worker + " is changing " + paths[k] + " too, for piece " + str(t.id) + " (" + title_of(t) + ")." + tail);
+        }
+    }
+}
+
+// The number in a name like ask-3.txt, or 0.
+fn mail_number(name: str, before: str, after: str) -> int {
+    if (!str_starts_with(name, before) || !str_ends_with(name, after)) { return 0; }
+    if (len(name) <= len(before) + len(after)) { return 0; }
+    let mid = substr(name, len(before), len(name) - len(after));
+    for (i in 0..len(mid)) { if (mid[i] < '0' || mid[i] > '9') { return 0; } }
+    if (len(mid) > 9) { return 0; }
+    return int(mid);
+}
+
+fn landing_diff_path(dir: str, l: Landing) -> str { return task_dir(dir, l.task_id) + "/landing-" + str(l.id) + ".diff"; }
+
+// A part the worker handed in with `agentNet land`.
+fn take_landing(db: Db, dir: str, t: Task, name: str) {
+    let mout = mail_dir(dir, t.id) + "/out";
+    let n = mail_number(name, "land-", ".txt");
+    let head = read_untrusted(mout + "/" + name, 4096);
+    let diff_path = mout + "/land-" + str(n) + ".diff";
+    let diff = read_untrusted(diff_path, diff_limit() + 1);
+    let _r1 = remove_file(mout + "/" + name);
+    let _r2 = remove_file(diff_path);
+    let mut l = landing_none();
+    if (len(head) > 82) { l.base = substr(head, 0, 40); l.tree = substr(head, 41, 81); }
+    if (!is_commit_id(l.base) || !is_commit_id(l.tree) || len(diff) == 0 || len(diff) > diff_limit()) {
+        let _n = note_send(db, dir, t.id, "refused", "The part you handed in couldn't be read, or its changes are over " + str(diff_limit() / 1000000) + " MB. Are packages or build output missing from .gitignore?");
+        return;
+    }
+    l.project_id = t.project_id;
+    l.task_id = t.id;
+    l.worker = t.worker;
+    l.what = plain_line(substr(head, 82, len(head)), 200);
+    if (l.what == "") { l.what = title_of(t); }
+    l.files = diff_files(diff);
+    let (id, e) = landing_add(db, l);
+    if (e != ok) { return; }
+    l.id = id;
+    let _w = write_file(landing_diff_path(dir, l), diff);
+}
+
+// Take in what a worker's hooks and commands left since the last look.
+fn mail_poll(db: Db, dir: str, t: Task, seen_in: MailSeen) -> MailSeen {
+    let mut s = seen_in;
+    let mout = mail_dir(dir, t.id) + "/out";
+    let (names, le) = list_dir(mout);
+    if (le != ok) { return s; }
+    for (i in 0..len(names)) {
+        let f = names[i];
+        if (f == "progress") {
+            let now = read_untrusted(mout + "/progress", 200);
+            if (now != s.progress) { s.progress = now; s.progress_at = now_ms(); }
+        } else if (f == "seen") {
+            let text = read_untrusted(mout + "/seen", 1000000);
+            if (len(text) != s.seen) {
+                s.seen = len(text);
+                let (ids, _se) = str_split(text, "\n");
+                for (k in 0..len(ids)) {
+                    if (int(ids[k]) > 0) { let _u = db_exec(db, "UPDATE notes SET read_at = " + str(unix_ms()) + " WHERE read_at = 0 AND task_id = " + str(t.id) + " AND id = " + str(int(ids[k]))); }
+                }
+            }
+        } else if (mail_number(f, "ask-", ".txt") > 0) {
+            let q = plain_line(read_untrusted(mout + "/" + f, 4000), 1500);
+            let _r = remove_file(mout + "/" + f);
+            if (q != "") { let _e = event_add(db, "asks", t.id, t.worker, q); }
+        }
+        if (t.project_id == 0) { continue; }
+        if (f == "reads") {
+            let text = read_untrusted(mout + "/reads", 2000000);
+            if (len(text) != s.reads) { s.reads = len(text); let _f = touch_add(db, t.id, text, "read"); }
+        } else if (f == "edits") {
+            let text = read_untrusted(mout + "/edits", 2000000);
+            if (len(text) != s.edits) { s.edits = len(text); warn_same_file(db, dir, t, touch_add(db, t.id, text, "edit")); }
+        } else if (mail_number(f, "learned-", ".txt") > 0) {
+            let text = read_untrusted(mout + "/" + f, 4000);
+            let _r = remove_file(mout + "/" + f);
+            let (fresh, _e) = learn(db, t.project_id, t.worker, text);
+            if (fresh) {
+                let _n = note_all(db, dir, t.project_id, t.id, "lesson", t.worker + " learned something that may save you time: " + plain_line(text, 300));
+                team_refresh(db, dir, t.project_id);
+            }
+        } else if (mail_number(f, "land-", ".txt") > 0) {
+            take_landing(db, dir, t, f);
+        }
+    }
+    return s;
+}
+
+// The team commit the workspace is on now: the hooks move it forward as
+// others land. "" when what's there isn't one of the team's commits.
+fn mail_base(dir: str, t: Task) -> str {
+    let b = str_trim(read_untrusted(mail_dir(dir, t.id) + "/out/base", 100));
+    if (!is_commit_id(b)) { return ""; }
+    let mut a = list str;
+    push(a, "-C");
+    push(a, team_repo(dir, t.project_id));
+    push(a, "merge-base");
+    push(a, "--is-ancestor");
+    push(a, b);
+    push(a, "refs/heads/team");
+    let (_out, code, e) = proc_run("git", a, git_plain_env());
+    if (e != ok || code != 0) { return ""; }
+    return b;
+}

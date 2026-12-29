@@ -20,6 +20,7 @@ test: build/agentNet
 	@sh tests/unit/run.sh
 	@sh tests/scenarios/run.sh
 	@sh tests/regressions/run.sh
+	@sh tests/team/run.sh
 	@sh tests/privacy/run.sh
 
 # Copy to a new file and rename it over the old one: copying straight over
