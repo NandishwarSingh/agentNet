@@ -55,6 +55,10 @@ class Guard(unittest.TestCase):
     def test_the_folder_is_otherwise_the_workers(self):
         self.assertIn("fine", self.sh("mkdir -p .commandcode/x && echo fine > .commandcode/x/y && cat .commandcode/x/y"))
 
+    def test_heredocs_work_in_zsh(self):
+        # Claude Code runs commands in zsh, which writes a heredoc to a file first
+        self.assertIn("fine", self.sh("/bin/zsh -c 'cat <<E\nfine\nE'"))
+
     def test_the_programs_can_not_be_borrowed(self):
         node = os.path.join(self.net.home, "programs/node/bin/agentnet-node")
         if os.path.exists(node):

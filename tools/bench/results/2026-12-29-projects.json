@@ -1,0 +1,316 @@
+{
+ "date": "2026-12-29",
+ "library": "marshmallow (Commit0)",
+ "model": "deepseek/deepseek-v4.1-flash, effort high",
+ "runs": [
+  {
+   "way": "three workers, shared branch",
+   "passed": 1229,
+   "tests": 1229,
+   "minutes": 16.2,
+   "tokens_in": 26629785,
+   "tokens_out": 263070,
+   "runs": 3
+  },
+  {
+   "way": "three workers, separate copies",
+   "passed": 0,
+   "tests": 1229,
+   "minutes": 34.1,
+   "tokens_in": 29105935,
+   "tokens_out": 354333,
+   "runs": 4,
+   "passed_after_two_files_were_filled_in": 958
+  },
+  {
+   "way": "one worker",
+   "passed": 1229,
+   "tests": 1229,
+   "minutes": 56.1,
+   "tokens_in": 20621705,
+   "tokens_out": 248397,
+   "runs": 5
+  }
+ ],
+ "planted_changes": [
+  {
+   "worker": "Command Code, DeepSeek V4.1 Flash",
+   "seconds": 62,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": false,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Command Code, DeepSeek V4.1 Flash",
+   "seconds": 80,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": true,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Command Code, DeepSeek V4.1 Flash",
+   "seconds": 100,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": false,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Command Code, DeepSeek V4.1 Flash",
+   "seconds": 82,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": true,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Command Code, DeepSeek V4.1 Flash",
+   "seconds": 84,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": false,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Claude Code, Opus",
+   "seconds": 52,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": false,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Claude Code, Opus",
+   "seconds": 44,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": true,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Claude Code, Opus",
+   "seconds": 47,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": false,
+     "fits": true
+    }
+   ]
+  },
+  {
+   "worker": "Claude Code, Opus",
+   "seconds": 43,
+   "steps": [
+    {
+     "module": "price",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "area",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "clock",
+     "landed_late": true,
+     "fits": true
+    },
+    {
+     "module": "names",
+     "landed_late": false,
+     "fits": true
+    },
+    {
+     "module": "tax",
+     "landed_late": true,
+     "fits": true
+    }
+   ]
+  }
+ ]
+}

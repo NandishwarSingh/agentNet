@@ -56,6 +56,17 @@ fn box_create(home: str) -> error {
     return ok;
 }
 
+// The real path of a home made at `want`. Code that runs in a home can put a
+// link in its place, and looking that up would make the folder it leads to
+// the next one that's written in or deleted. So only the folder the home is
+// in is looked up, which no worker can write to.
+fn home_path(want: str) -> (str, error) {
+    let above = parent_dir(want);
+    let (real, e) = real_path(above);
+    if (e != ok) { return "", e; }
+    return real + substr(want, len(above), len(want)), ok;
+}
+
 // A path is written into the policy as a quoted string, so it may not hold
 // a quote, a backslash or a control character.
 fn policy_safe_path(path: str) -> bool {
@@ -150,6 +161,7 @@ fn box_env(name: str, home: str, port_lo: int) -> list str {
     if (has_lang) { push(e, "LANG=" + lang); } else { push(e, "LANG=en_US.UTF-8"); }
     push(e, "PATH=" + home + "/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     push(e, "TMPDIR=" + home + "/.tmp/");
+    push(e, "TMPPREFIX=" + home + "/.tmp/zsh");  // where zsh puts heredocs, else /tmp
     push(e, "GIT_CEILING_DIRECTORIES=" + parent_dir(home));
     push(e, "AGENTNET_WORKER=" + name);
     push(e, "TEST_PORT_LO=" + str(port_lo));

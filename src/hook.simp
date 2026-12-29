@@ -127,7 +127,12 @@ fn team_base(h: Hands) -> str {
 fn snapshot(h: Hands) -> (str, str) {
     let index = h.state + "/index";
     let _r = remove_file(index);
-    let (_c, _cc) = proc_quiet("/bin/cp", h.repo + "/.git/index", index);
+    // With its time (-p): git takes a file's size and time for unchanged only
+    // when they're older than the index, and a copy made now would hide an
+    // edit of the same size in the same second as the checkout.
+    let mut c = list str;
+    push(c, "-p"); push(c, h.repo + "/.git/index"); push(c, index);
+    let (_c, _cc, _ce) = proc_run("/bin/cp", c, git_plain_env());
     let (_a, ac) = hgits(h, index, "add -A");
     if (ac != 0) { return "", index; }
     drop_setup_files(h, index);
@@ -369,7 +374,7 @@ fn note_changes(h: Hands, base: str, from: str, tip: str, clash: list str, targe
     }
     let (missed, gone) = names_missed(h, from, tip, edits);
     let mut why = "";
-    if (len(mine) > 0) { why = "It touches files you've read or changed: " + str_join(mine, ", ") + "\n"; }
+    if (len(mine) > 0) { why = "It touches files you've read or changed: " + plain_line(str_join(mine, ", "), 4000) + "\n"; }
     if (len(gone) > 0) { why = why + "Your changed files use names it renames, removes or changes: " + str_join(gone, ", ") + "\n"; }
     for (i in 0..len(missed)) { if (holds(changed, missed[i]) && !holds(mine, missed[i])) { push(mine, missed[i]); } }
     if (len(mine) == 0) { return; }
@@ -381,9 +386,9 @@ fn note_changes(h: Hands, base: str, from: str, tip: str, clash: list str, targe
     push(a, "diff"); push(a, "--no-color"); push(a, "--no-ext-diff"); push(a, from); push(a, tip); push(a, "--");
     for (i in 0..len(mine)) { push(a, ":(literal)" + mine[i]); }
     let (diff, _dc) = hgit(h, "", a);
-    text = text + "```diff\n" + cut_lines(diff, 4000, "cut here; read the files for the rest") + "```\n";
+    text = text + "<<<\n" + fence_safe(cut_lines(diff, 4000, "cut here; read the files for the rest")) + ">>>\n";
     if (len(clash) > 0) {
-        text = text + "Your unfinished change and theirs are on the same lines in " + str_join(clash, ", ") + ". " +
+        text = text + "Your unfinished change and theirs are on the same lines in " + plain_line(str_join(clash, ", "), 4000) + ". " +
             "Both versions are in the file, yours after <<<<<<< agentnet/yours and theirs after =======. " +
             "Put that right first: keep what theirs does and what yours is for, and take the marker lines out.\n";
     }
@@ -781,8 +786,11 @@ fn cmd_hand_over(args: list str) -> int {
     if (len(clashes_left(h, index, base)) > 0) { word = "clash"; }
     let mut a = str_words("diff --cached --binary --no-renames");
     push(a, base);
-    let (diff, dc) = hgit(h, index, a);
+    let (all, dc) = hgit(h, index, a);
     if (dc != 0) { eprint("git couldn't collect the changes"); return 1; }
+    // enough for the service to see that it's too much
+    let mut diff = all;
+    if (len(diff) > diff_limit() + 1) { diff = substr(diff, 0, diff_limit() + 1); }
     // only a clean end goes to the landing line; otherwise the worker is asked
     // to look at it, and hands in again
     if (word == "clean") { state_write(h, "part", tree + " " + tree + "\n"); }

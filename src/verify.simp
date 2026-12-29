@@ -41,7 +41,7 @@ fn verify_home(dir: str, id: int) -> (str, error) {
     let want = dir + "/verify/" + str(id) + "-" + str(unix_ms());
     let ce = box_create(want);
     if (ce != ok) { return "", ce; }
-    let (h, re) = real_path(want);
+    let (h, re) = home_path(want);
     return h, re;
 }
 

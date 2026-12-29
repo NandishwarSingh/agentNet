@@ -25,7 +25,13 @@ sequenceDiagram
 
 ## Starting one
 
-From a session, say what you want built and that the team should do it. By hand:
+From a session, say what you want built and that the team should do it. A session
+can't hand out code any other way: a task for a repo joins the project that's
+being worked on there, or starts one. For more than one piece it's better to
+start the project first, with a goal, a setup and a test.
+
+`agentNet task` in a terminal still makes a task on its own copy unless you give
+it `--project`. By hand:
 
 ```sh
 agentNet project new shop --repo . --setup "pnpm install" --test "pnpm test" "A shop that sells in several currencies"
@@ -131,10 +137,13 @@ project or not. `agentNet project shop decide ...` reaches all of them. A
 question a worker asked with `agentNet ask` shows up in `agentNet wait` and
 `agentNet events`, and it goes on with whatever doesn't depend on the answer.
 
-## When not to use it
+## When not to split the work
 
-- For one small thing. One worker is cheaper, and there's nobody to talk to.
-- When the pieces really are independent. Separate tasks do the same with less.
+This is about several workers. One worker in a project is fine, and has no
+30-minute limit.
+
+- For a small thing. One worker used the fewest tokens and got the same result
+  ([BENCHMARKS.md](../BENCHMARKS.md)).
 - When nobody has thought about how the thing is divided. Workers follow a plan
   well and make a poor one, so settle names, formats and who owns which file
   before you queue.

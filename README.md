@@ -9,16 +9,18 @@ Claude Code, then reviews and merges what they send back. After
 A session that hands out work is called the boss here, though it's more of a
 coworker who runs as you, outside the sandboxes, and speaks for the rest. It
 reaches agentNet through MCP tools, and the workers' programs run headless, so
-nothing types into terminals or reads screens. Every task gets a fresh clone of
-the repo at a fixed commit, the worker's changes come back as a diff, and
-agentNet runs the task's test command on that diff in a separate sandbox before
-the boss looks at it. A task can also be a question to answer from the web:
-then agentNet opens each page the worker names and looks for the words it
-quoted. When the pieces touch each other, the workers share a branch instead,
-and each is shown the others' changes while it works
-([projects](#build-something-together)). The boss hears about a task only when its check has a verdict, it
-failed outright or its worker has a question, so it never checks in on a timer.
-agentNet is written in
+nothing types into terminals or reads screens. Each worker has its own copy of
+the code, what it finishes comes back as a diff, and agentNet runs the task's
+test command on that diff in a separate sandbox before the boss looks at it. A
+task can also be a question to answer from the web: then agentNet opens each
+page the worker names and looks for the words it quoted. Code that a session
+hands out is always written on a shared branch, where each worker is shown the
+others' changes while it works ([projects](#build-something-together)). Three
+workers finished a library that way in 16 minutes with all 1,229 tests
+passing; on separate copies their pieces didn't fit together
+([BENCHMARKS.md](BENCHMARKS.md), one run each). The boss hears about a task
+only when its check has a verdict, it failed outright or its worker has a
+question, so it never checks in on a timer. agentNet is written in
 [Simple](https://github.com/NandishwarSingh/simple-lang), a small compiled
 language; the build fetches its compiler at a pinned commit.
 
@@ -42,7 +44,7 @@ flowchart LR
   simple-lang from GitHub, so it needs the network.
 - [Command Code](https://commandcode.ai/docs) for Command Code workers, and an
   account for each to log in with. It's the `command-code` npm package and
-  needs Node 22 or newer, installed under /opt/homebrew or /usr/local. A
+  needs Node 22.15 or newer, installed under /opt/homebrew or /usr/local. A
   worker's sandbox can't see anything in your home folder, so a Node from nvm
   (in ~/.nvm) won't work for workers.
 - [Claude Code](https://code.claude.com/docs/en/overview) (`claude`) for the
@@ -201,7 +203,7 @@ Have a worker make ./build.sh --clean delete the build folder before building. C
 It queues the piece with `task_create`, runs `agentNet wait 1` in the
 background and goes on with its own part. When the wait ends with "task 1
 passed its check", Claude Code picks that up by itself. It reads the diff, the
-test output and the worker's summary with `task_result`, applies the diff with
+test output and the worker's summary, applies the diff with
 `git apply` and commits it the way the repo does. When a check fails, it sends
 the task back with specific feedback through `task_answer`. When a worker asks
 something that's yours to decide, it asks you. These steps are in
@@ -337,7 +339,8 @@ time. It tells them apart by the run's error text and stderr only, never the
 worker's own words, so a task about rate limits can't pause its worker.
 
 - A dropped connection is retried after 30 seconds, then 1, 2 and 4 minutes.
-  The fifth failure fails the task.
+  The same conversation goes on, so the worker keeps what it had read and
+  worked out. The fifth drop in a row that got nothing done fails the task.
 - A usage or rate limit pauses that worker until the reset time the program
   reports (30 minutes if there's none), gives the task to another worker and
   sends one `worker w1 is down` line. The worker comes back by itself. If the

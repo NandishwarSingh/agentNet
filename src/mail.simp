@@ -23,10 +23,17 @@ import "brain.simp";
 import "workspace.simp";
 
 extern fn open(path: str, flags: i32, ..) -> i32;
+extern fn lseek(fd: i32, to: i64, from: i32) -> i64;
 
 fn mail_dir(dir: str, id: int) -> str { return task_dir(dir, id) + "/mail"; }
 
-fn project_dir(dir: str, id: int) -> str { return dir + "/projects/" + str(id); }
+// By its real path: a sandbox knows a folder by that one only, and the state
+// folder may be reached through a link (/var is one).
+fn project_dir(dir: str, id: int) -> str {
+    let (real, e) = real_path(dir);
+    if (e != ok) { return dir + "/projects/" + str(id); }
+    return real + "/projects/" + str(id);
+}
 fn team_repo(dir: str, id: int) -> str { return project_dir(dir, id) + "/team.git"; }
 
 // Read a file a worker may have put there: never through a link, never
@@ -84,20 +91,41 @@ fn is_commit_id(s: str) -> bool {
 }
 
 // A mail folder for a run that starts in a fresh workspace at `base`.
+//
+// Something the last run left going can still write in <mail>/out, and only
+// there: put a link where a file is about to be written, or in place of a
+// folder that's being emptied. So the new folder is filled under another
+// name and moved into place whole, and the old one is moved away before
+// anything in it is deleted. That goes on in the background: it can hold any
+// number of files, and what can't be deleted stays.
 fn mail_make(dir: str, id: int, base: str) -> error {
     let m = mail_dir(dir, id);
-    if (path_exists(m)) {
-        let re = remove_tree(m);
+    let new = m + ".new";
+    if (path_exists(new)) {
+        let re = remove_tree(new);
         if (re != ok) { return re; }
     }
-    let e1 = mkdir_p(m + "/in");
+    let e1 = mkdir_p(new + "/in");
     if (e1 != ok) { return e1; }
-    let e2 = mkdir_p(m + "/out");
+    let e2 = mkdir_p(new + "/out");
     if (e2 != ok) { return e2; }
-    if (base == "") { return ok; }  // not a piece of a project
-    let e3 = write_whole(m + "/in/tip", base);
-    if (e3 != ok) { return e3; }
-    return write_whole(m + "/out/base", base);
+    if (base != "") {  // a piece of a project
+        let e3 = write_whole(new + "/in/tip", base);
+        if (e3 != ok) { return e3; }
+        let e4 = write_whole(new + "/out/base", base);
+        if (e4 != ok) { return e4; }
+    }
+    if (path_exists(m)) {
+        let mut n = 1;
+        while (path_exists(m + ".old-" + str(n))) { n = n + 1; }
+        let old = m + ".old-" + str(n);
+        let oe = rename_path(m, old);
+        if (oe != ok) { return oe; }
+        let mut a = list str;
+        push(a, "-c"); push(a, "/bin/rm -rf \"$1\" > /dev/null 2>&1 &"); push(a, "sh"); push(a, old);
+        let (_o, _c, _e) = proc_run("/bin/sh", a, list str);
+    }
+    return rename_path(new, m);
 }
 
 // Tell a running worker something. It hears it at its next step (hook.simp).
@@ -153,12 +181,40 @@ struct MailSeen {
 
 fn mail_seen_new() -> MailSeen { return MailSeen { reads: 0, edits: 0, seen: 0, progress: "", progress_at: now_ms() }; }
 
+fn db_count(db: Db, what: str) -> int {
+    let (st, pe) = db_prepare(db, "SELECT count(*) FROM " + what);
+    if (pe != ok) { return 0; }
+    let (rc, se) = step(st);
+    let mut n = 0;
+    if (se == ok && rc == sqlite_step_row()) { n = column_int(st, 0); }
+    let _f = finalize(st);
+    return n;
+}
+
+// The ids of the notes this task was sent and hasn't read, as text.
+fn notes_unread(db: Db, task_id: int) -> map str int {
+    let mut out = map str int;
+    let (st, pe) = db_prepare(db, "SELECT id FROM notes WHERE read_at = 0 AND task_id = " + str(task_id));
+    if (pe != ok) { return out; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        out[str(column_int(st, 0))] = 1;
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+// At most 5000 files of each kind for a task, however often the list it
+// writes is a new one.
 fn touch_add(db: Db, task_id: int, paths: str, kind: str) -> list str {
     let mut fresh = list str;
+    let room = 5000 - db_count(db, "touches WHERE task_id = " + str(task_id) + " AND kind = '" + kind + "'");
     let (lines, _se) = str_split(paths, "\n");
     for (i in 0..len(lines)) {
+        if (i > 5000 || len(fresh) >= room) { break; }
         let path = plain_line(lines[i], 400);
-        if (path == "" || i > 5000) { continue; }
+        if (path == "") { continue; }
         let mut v = list str;
         push(v, path);
         push(v, kind);
@@ -169,16 +225,19 @@ fn touch_add(db: Db, task_id: int, paths: str, kind: str) -> list str {
 }
 
 // Two running pieces are changing one file: tell both, once, while it's
-// still cheap to keep out of each other's way.
+// still cheap to keep out of each other's way. At most 20 files at a look:
+// nobody reads more, and a worker can say it changed any file.
 fn warn_same_file(db: Db, dir: str, t: Task, paths: list str) {
     if (len(paths) == 0) { return; }
     let others = running_in(db, t.project_id, t.id);
     for (i in 0..len(others)) {
-        let theirs = touched(db, others[i].id, "edit", 5000);
+        let mut theirs = map str int;
+        let files = touched(db, others[i].id, "edit", 5000);
+        for (n in 0..len(files)) { theirs[files[n]] = 1; }
+        let mut told = 0;
         for (k in 0..len(paths)) {
-            let mut both = false;
-            for (n in 0..len(theirs)) { if (theirs[n] == paths[k]) { both = true; } }
-            if (!both) { continue; }
+            if (told >= 20 || !has(theirs, paths[k])) { continue; }
+            told = told + 1;
             let tail = " You can both go on: keep your change to it small and hand it in early with agentNet land, and whoever is second gets the other's merged in.";
             let _a = note_send(db, dir, t.id, "working-on", others[i].worker + " is changing " + paths[k] + " too, for piece " + str(others[i].id) + " (" + title_of(others[i]) + ")." + tail);
             let _b = note_send(db, dir, others[i].id, "working-on", t.worker + " is changing " + paths[k] + " too, for piece " + str(t.id) + " (" + title_of(t) + ")." + tail);
@@ -198,15 +257,22 @@ fn mail_number(name: str, before: str, after: str) -> int {
 
 fn landing_diff_path(dir: str, l: Landing) -> str { return task_dir(dir, l.task_id) + "/landing-" + str(l.id) + ".diff"; }
 
-// A part the worker handed in with `agentNet land`.
+// The most questions and parts one task can send, and lessons one run can:
+// far more than real work brings, and few enough to read.
+fn asks_max() -> int { return 100; }
+fn parts_max() -> int { return 100; }
+fn lessons_run_max() -> int { return 20; }
+
+// A part the worker handed in with `agentNet land`. Mail that can't be
+// removed would be new again at every look, so it doesn't count.
 fn take_landing(db: Db, dir: str, t: Task, name: str) {
     let mout = mail_dir(dir, t.id) + "/out";
     let n = mail_number(name, "land-", ".txt");
     let head = read_untrusted(mout + "/" + name, 4096);
+    if (remove_file(mout + "/" + name) != ok) { return; }
     let diff_path = mout + "/land-" + str(n) + ".diff";
     let diff = read_untrusted(diff_path, diff_limit() + 1);
-    let _r1 = remove_file(mout + "/" + name);
-    let _r2 = remove_file(diff_path);
+    let _r = remove_file(diff_path);
     let mut l = landing_none();
     if (len(head) > 82) { l.base = substr(head, 0, 40); l.tree = substr(head, 41, 81); }
     if (!is_commit_id(l.base) || !is_commit_id(l.tree) || len(diff) == 0 || len(diff) > diff_limit()) {
@@ -216,7 +282,8 @@ fn take_landing(db: Db, dir: str, t: Task, name: str) {
     l.project_id = t.project_id;
     l.task_id = t.id;
     l.worker = t.worker;
-    l.what = plain_line(substr(head, 82, len(head)), 200);
+    // it's shown in quotes, so it can't have any that end them
+    l.what = str_replace(plain_line(substr(head, 82, len(head)), 200), "\"", "'");
     if (l.what == "") { l.what = title_of(t); }
     l.files = diff_files(diff);
     let (id, e) = landing_add(db, l);
@@ -225,12 +292,31 @@ fn take_landing(db: Db, dir: str, t: Task, name: str) {
     let _w = write_file(landing_diff_path(dir, l), diff);
 }
 
+// Over 20,000 files in mail/out aren't mail. Only listing a million takes
+// over half a second, and the service looks twice a second: so the folder's
+// size is asked first, which on macOS is 32 bytes for each file in it.
+fn mail_flooded(mout: str) -> bool {
+    if (target_os() != "macos") { return false; }
+    let mut size = 0;
+    unsafe {
+        let fd = open(mout, i32(256 | 4));  // O_NOFOLLOW and O_NONBLOCK
+        if (int(fd) >= 0) {
+            size = int(lseek(fd, i64(0), i32(2)));
+            let _c = fd_close(int(fd));
+        }
+    }
+    return size > 20000 * 32;
+}
+
 // Take in what a worker's hooks and commands left since the last look.
 fn mail_poll(db: Db, dir: str, t: Task, seen_in: MailSeen) -> MailSeen {
     let mut s = seen_in;
     let mout = mail_dir(dir, t.id) + "/out";
+    if (mail_flooded(mout)) { return s; }
     let (names, le) = list_dir(mout);
     if (le != ok) { return s; }
+    let mut letters = 20;  // questions and lessons; the rest at the next look
+    let mut parts = 1;
     for (i in 0..len(names)) {
         let f = names[i];
         if (f == "progress") {
@@ -240,15 +326,20 @@ fn mail_poll(db: Db, dir: str, t: Task, seen_in: MailSeen) -> MailSeen {
             let text = read_untrusted(mout + "/seen", 1000000);
             if (len(text) != s.seen) {
                 s.seen = len(text);
+                // only notes it was sent: the list can be any length
+                let mut unread = notes_unread(db, t.id);
                 let (ids, _se) = str_split(text, "\n");
                 for (k in 0..len(ids)) {
-                    if (int(ids[k]) > 0) { let _u = db_exec(db, "UPDATE notes SET read_at = " + str(unix_ms()) + " WHERE read_at = 0 AND task_id = " + str(t.id) + " AND id = " + str(int(ids[k]))); }
+                    if (!has(unread, ids[k])) { continue; }
+                    let _u = db_exec(db, "UPDATE notes SET read_at = " + str(unix_ms()) + " WHERE id = " + ids[k]);
+                    del(unread, ids[k]);
                 }
             }
-        } else if (mail_number(f, "ask-", ".txt") > 0) {
+        } else if (letters > 0 && mail_number(f, "ask-", ".txt") > 0) {
+            letters = letters - 1;
             let q = plain_line(read_untrusted(mout + "/" + f, 4000), 1500);
-            let _r = remove_file(mout + "/" + f);
-            if (q != "") { let _e = event_add(db, "asks", t.id, t.worker, q); }
+            if (remove_file(mout + "/" + f) != ok || q == "") { continue; }
+            if (db_count(db, "events WHERE kind = 'asks' AND task_id = " + str(t.id)) < asks_max()) { let _e = event_add(db, "asks", t.id, t.worker, q); }
         }
         if (t.project_id == 0) { continue; }
         if (f == "reads") {
@@ -257,16 +348,23 @@ fn mail_poll(db: Db, dir: str, t: Task, seen_in: MailSeen) -> MailSeen {
         } else if (f == "edits") {
             let text = read_untrusted(mout + "/edits", 2000000);
             if (len(text) != s.edits) { s.edits = len(text); warn_same_file(db, dir, t, touch_add(db, t.id, text, "edit")); }
-        } else if (mail_number(f, "learned-", ".txt") > 0) {
+        } else if (letters > 0 && mail_number(f, "learned-", ".txt") > 0) {
+            letters = letters - 1;
             let text = read_untrusted(mout + "/" + f, 4000);
-            let _r = remove_file(mout + "/" + f);
+            if (remove_file(mout + "/" + f) != ok) { continue; }
+            if (db_count(db, "lessons WHERE project_id = " + str(t.project_id) + " AND worker = '" + t.worker + "' AND at >= " + str(t.started_at)) >= lessons_run_max()) { continue; }
             let (fresh, _e) = learn(db, t.project_id, t.worker, text);
             if (fresh) {
                 let _n = note_all(db, dir, t.project_id, t.id, "lesson", t.worker + " learned something that may save you time: " + plain_line(text, 300));
                 team_refresh(db, dir, t.project_id);
             }
-        } else if (mail_number(f, "land-", ".txt") > 0) {
-            take_landing(db, dir, t, f);
+        } else if (parts > 0 && mail_number(f, "land-", ".txt") > 0) {
+            // one at a time, as agentNet land does it: the next one is taken
+            // once this one is settled
+            parts = 0;
+            let mine = "landings WHERE task_id = " + str(t.id);
+            if (db_count(db, mine + " AND state IN ('waiting', 'checking')") == 0 && db_count(db, mine) < parts_max() &&
+                db_count(db, "notes WHERE task_id = " + str(t.id) + " AND kind = 'refused'") < parts_max()) { take_landing(db, dir, t, f); }
         }
     }
     return s;

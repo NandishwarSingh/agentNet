@@ -247,6 +247,19 @@ class HookTest(unittest.TestCase):
         self.put(self.repo, "helper.py", HELPER.replace("return 1", "return 101"))
         self.assertIn("Handed in: 1 file(s)", self.cli("land", "other is 101 now, for both uses"))
 
+    def test_an_edit_of_the_same_size_in_the_same_second_counts(self):
+        # git can't tell by size and time then, and reads the file only while
+        # the index is no newer than it
+        git(self.repo, "config", "core.trustctime", "false")
+        path = os.path.join(self.repo, "helper.py")
+        when = os.stat(path).st_mtime_ns - 10 ** 10
+        os.utime(path, ns=(when, when))
+        git(self.repo, "update-index", "--refresh")
+        self.put(self.repo, "helper.py", HELPER.replace("spare", "extra"))
+        os.utime(path, ns=(when, when))
+        os.utime(os.path.join(self.repo, ".git/index"), ns=(when, when))
+        self.assertIn("extra", self.hand_over()[-1])
+
     def test_deleted_and_new_files_arrive_too(self):
         self.read("lib/util.py")
         self.land({"lib/util.py": None, "lib/better.py": "x = 1\n"}, "util is gone")

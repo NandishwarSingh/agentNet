@@ -41,7 +41,7 @@ fn held_part(db: Db, id: int) -> str {
     let _b = bind_int(st, 1, id);
     let (rc, se) = step(st);
     let mut s = "";
-    if (se == ok && rc == sqlite_step_row()) { s = "landing " + str(column_int(st, 0)) + " (" + column_text(st, 1) + "): " + column_text(st, 2); }
+    if (se == ok && rc == sqlite_step_row()) { s = held_text(column_int(st, 0), column_text(st, 1), column_text(st, 2)); }
     let _f = finalize(st);
     return s;
 }

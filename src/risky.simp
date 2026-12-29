@@ -21,10 +21,23 @@ fn risk_base(path: str) -> str {
     return substr(path, i, len(path));
 }
 
+// A path as macOS compares it: without case, and there a long s is an s, the
+// Kelvin sign a k and a ligature its letters, so workﬂows is workflows.
+fn risk_fold(path: str) -> str {
+    let mut p = str_to_lower(path);
+    let mut plain = true;
+    for (i in 0..len(p)) { if (p[i] >= 128) { plain = false; } }
+    if (plain) { return p; }
+    let signs = ["ſ", "K", "ﬀ", "ﬁ", "ﬂ", "ﬃ", "ﬄ", "ﬅ", "ﬆ", "ß", "ẞ"];
+    let letters = ["s", "k", "ff", "fi", "fl", "ffi", "ffl", "st", "st", "ss", "ss"];
+    for (i in 0..len(signs)) { p = str_replace(p, signs[i], letters[i]); }
+    return p;
+}
+
 // Why touching this path, even to delete it, changes what other programs do;
 // "" when it doesn't.
 fn risk_settings(path: str) -> str {
-    let p = "/" + str_to_lower(path);
+    let p = "/" + risk_fold(path);
     let base = risk_base(p);
     if (str_contains(p, "/.git/")) { return "is one of git's own files"; }
     if (str_contains(p, "/.claude/") || str_contains(p, "/.commandcode/")) { return "changes a worker's settings"; }
@@ -37,7 +50,7 @@ fn risk_settings(path: str) -> str {
 
 // Why a file at this path runs without anyone starting it; "" when it doesn't.
 fn risk_runs(path: str) -> str {
-    let p = "/" + str_to_lower(path);
+    let p = "/" + risk_fold(path);
     let base = risk_base(p);
     if (base == "build.rs") { return "runs when the crate is built"; }
     if (base == "setup.py") { return "runs when the package is installed"; }
@@ -343,6 +356,19 @@ fn risk_script(path: str, first: str) -> bool {
     return risk_has_word(" sh bash zsh py rb pl js mjs cjs ts ", str_to_lower(substr(base, dot + 1, len(base))));
 }
 
+// Whether a file has more than one added line.
+fn risk_more_added(diff: str, hunks: list DiffHunk, part: DiffPart) -> bool {
+    let mut n = 0;
+    for (h in part.first_hunk..part.end_hunk) {
+        let mut p = hunks[h].from;
+        while (p < hunks[h].to && n < 2) {
+            if (diff[p] == '+') { n = n + 1; }
+            p = outline_line_end(diff, p) + 1;
+        }
+    }
+    return n > 1;
+}
+
 // The first added line of a file, "" without one.
 fn risk_first_added(diff: str, hunks: list DiffHunk, part: DiffPart) -> str {
     for (h in part.first_hunk..part.end_hunk) {
@@ -392,18 +418,21 @@ fn risks_in(diff: str) -> list Risk {
         if (new != "") {
             push(whys, risk_settings(new));
             push(whys, risk_runs(new));
-            if (str_to_lower(risk_base(new)) == "package.json") {
+            if (risk_fold(risk_base(new)) == "package.json") {
                 let mut found = 0;
                 for (h in part.first_hunk..part.end_hunk) { found = found | risk_package(diff, hunks[h]); }
                 if ((found & 1) != 0) { push(whys, "changes a script"); }
                 if ((found & 2) != 0) { push(whys, "adds a dependency from git, a URL or a path"); }
                 // the diff of a rename leaves out what the file already held
-                if (old != "" && str_to_lower(risk_base(old)) != "package.json") { push(whys, "was another file, whose scripts now count"); }
+                if (old != "" && risk_fold(risk_base(old)) != "package.json") { push(whys, "was another file, whose scripts now count"); }
             }
             let first = risk_first_added(diff, hunks, part);
             if (part.mode == "120000") {
-                if (risk_link_leaves(new, first)) { push(whys, "is a symlink to outside the repository"); }
+                // one that isn't plain text on one line leads elsewhere than it says
+                if (part.binary || risk_more_added(diff, hunks, part) || risk_link_leaves(new, first)) { push(whys, "is a symlink to outside the repository"); }
+                else if (str_contains("/" + risk_fold(first) + "/", "/.git/")) { push(whys, "is a symlink into git's own files"); }
             }
+            else if (part.mode == "160000") { push(whys, "is another git repository, whose files aren't in the part"); }
             else if (part.binary && part.is_new) { push(whys, "adds a binary file"); }
             else if (part.binary && part.mode == "100755") { push(whys, "changes a binary program"); }
             else if (part.is_new && part.mode == "100755" && part.end_hunk > part.first_hunk && !risk_script(new, first)) {

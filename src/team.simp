@@ -64,6 +64,25 @@ fn tgits(dir: str, project_id: int, args: str) -> (str, int) {
     return out, code;
 }
 
+// git on what a worker handed in. A small diff can unpack to any size, and
+// one made for it can keep git comparing lines for hours, while the service
+// waits: git is ended after some seconds of work, when it wants over 100 MB
+// in one piece or when it prints over 50 MB.
+fn tgit_wary(dir: str, project_id: int, vars: list str, args: list str) -> (str, int) {
+    let mut e = git_plain_env();
+    push(e, "GIT_ALLOC_LIMIT=100m");
+    for (i in 0..len(vars)) { push(e, vars[i]); }
+    let mut a = list str;
+    push(a, "-c"); push(a, "ulimit -t " + str(env_int("AGENTNET_GIT_CPU_S", 10)) + "; set -o pipefail; git \"$@\" | head -c 50000000"); push(a, "sh");
+    push(a, "--git-dir"); push(a, team_repo(dir, project_id));
+    push(a, "-c"); push(a, "core.hooksPath=/dev/null");
+    push(a, "-c"); push(a, "core.quotepath=off");
+    for (i in 0..len(args)) { push(a, args[i]); }
+    let (out, code, re) = proc_run("/bin/sh", a, e);
+    if (re != ok) { return re.msg, -1; }
+    return str_trim_right(out), code;
+}
+
 // Make a project's team repository from the owner's, at commit `base`.
 fn team_make(dir: str, id: int, repo: str, base: str) -> error {
     let me = mkdir_p(project_dir(dir, id));
@@ -186,8 +205,9 @@ fn warm_every_ms() -> int { return env_int("AGENTNET_WARM_MS", 900000); }
 
 // Does this project need its warm copy made, or made again?
 fn warm_due(p: Project) -> bool {
-    if (p.state != "open" || (p.setup_cmd == "" && p.test_cmd == "") || p.warm_error != "") { return false; }
-    if (p.warm == 0) { return true; }
+    if (p.state != "open" || (p.setup_cmd == "" && p.test_cmd == "")) { return false; }
+    if (p.warm == 0) { return p.warm_error == ""; }
+    // a later part can mend a setup that an earlier one broke
     return p.setup_cmd != "" && p.warm_tip != p.tip && unix_ms() - p.warm_at >= warm_every_ms();
 }
 
@@ -198,14 +218,18 @@ fn warm_start(dir: str, p: Project, port_lo: int) -> (Warm, error) {
     while (path_exists(warm_home(dir, p.id, w.n))) { w.n = w.n + 1; }
     let ce = box_create(warm_home(dir, p.id, w.n));
     if (ce != ok) { return w, ce; }
-    let (home, re) = real_path(warm_home(dir, p.id, w.n));
+    let (home, re) = home_path(warm_home(dir, p.id, w.n));
     if (re != ok) { return w, re; }
     w.home = home;
     let mut args = copy_args(dir, p, home + "/repo", p.tip);
     push(args, p.setup_cmd);
     // packages installed again land where they were, so an old copy's paths
     // are put right first (copy_script), and listed again after
-    let script = copy_script() + "if [ -n \"$7\" ]; then eval \"$7\"; fi; cd \"$1\"; " +
+    // Not every setup can run twice in one folder (uv venv refuses): then it
+    // runs once more, in a copy without anything of the old one.
+    let again = "{ [ -n \"$5\" ] || exit 1; echo 'agentNet: again, in an empty copy'; cd /; set -- \"$1\" \"$2\" \"$3\" \"$4\" \"\" \"$6\" \"$7\"; " +
+        copy_script() + "/bin/sh -ec \"$7\"; }";
+    let script = copy_script() + "if [ -n \"$7\" ]; then /bin/sh -ec \"$7\" || " + again + "; fi; cd \"$1\"; " +
         "{ /usr/bin/grep -rIlF --exclude-dir=.git -- \"$1\" . 2>/dev/null || true; } | head -n 20000 > \"$HOME/paths\"";
     let (j, je) = job_start(home, port_lo, "setup", copy_reads(dir, p), sh_cmd(script, args), 3600000);
     w.job = j;
@@ -238,7 +262,13 @@ fn warm_advance(db: Db, dir: str, w_in: Warm) -> (Warm, bool) {
         let mut why = "exit " + str(code);
         if (code == -1) { why = "over an hour"; }
         project_set(db, p.id, "warm_error", "setup failed (" + why + "): " + last_lines(output, 12));
-        let _e = event_add(db, "project", 0, "", "project " + p.name + ": its setup command failed, so its tasks wait: " + plain_line(last_lines(output, 2), 200));
+        let mut so = "so its tasks wait";
+        if (p.warm > 0) {
+            so = "with what has landed since the last time; its tasks go on with the copy from then";
+            project_set(db, p.id, "warm_tip", w.tip);
+            let _t = db_exec(db, "UPDATE projects SET warm_at = " + str(unix_ms()) + " WHERE id = " + str(p.id));
+        }
+        let _e = event_add(db, "project", 0, "", "project " + p.name + ": its setup command failed, " + so + ": " + plain_line(last_lines(output, 2), 200));
         let (cj, ce) = clear_start(w.home, w.port_lo);
         if (ce != ok) { return w, false; }
         w.stage = "clear";
@@ -258,6 +288,7 @@ fn warm_advance(db: Db, dir: str, w_in: Warm) -> (Warm, bool) {
     }
     let _u = db_exec(db, "UPDATE projects SET warm = " + str(w.n) + ", warm_at = " + str(unix_ms()) + " WHERE id = " + str(p.id));
     project_set(db, p.id, "warm_tip", w.tip);
+    project_set(db, p.id, "warm_error", "");
     let _s = append_file(dir + "/service.log", utc_iso(unix_ms()) + " project " + p.name + ": copy " + str(w.n) + " is ready\n");
     return w, false;
 }
@@ -334,13 +365,15 @@ fn landing_merge(dir: str, p: Project, t: Task, l: Landing) -> (str, str) {
     if (rc == 0 && len(whole) > 0) {
         let mut a = words("apply --cached --whitespace=nowarn");
         push(a, path);
-        let (_ap, c) = tgit(dir, p.id, vars, a);
+        let (_ap, c) = tgit_wary(dir, p.id, vars, a);
         ac = c;
     }
     let (tree, wc) = tgit(dir, p.id, vars, words("write-tree"));
     let _r2 = remove_file(index);
+    let _r3 = remove_file(index + ".lock");
+    if (ac >= 128) { return "", "git couldn't take its changes in: they can't be read, unpack to something huge, or take too long to put in place"; }
     if (rc != 0 || ac != 0 || wc != 0) { return "", "its changes don't apply to the commit they were made on"; }
-    let (out, mc) = tgits(dir, p.id, "merge-tree --write-tree --name-only --no-messages --merge-base=" + l.base + " " + p.tip + " " + tree);
+    let (out, mc) = tgit_wary(dir, p.id, list str, words("merge-tree --write-tree --name-only --no-messages --merge-base=" + l.base + " " + p.tip + " " + tree));
     let (lines, _se) = str_split(out, "\n");
     if (mc == 1) {
         let mut files = list str;
@@ -375,9 +408,15 @@ fn line_start(db: Db, dir: str, l: Landing, port_lo: int) -> (Line, bool) {
     if (why != "") { refuse(db, dir, x, "It couldn't be merged: " + why + ".", ""); return x, false; }
     x.commit = commit;
     if (!l.approved) {
-        // others run what lands, so what can run by itself is looked at first
-        let (diff, _de) = read_file(landing_diff_path(dir, l));
-        let risks = risks_in(diff);
+        // others run what lands, so what can run by itself is looked at first:
+        // in git's own words, as the worker's diff can say one thing to git
+        // and another to who else reads it. What .gitattributes say about how
+        // to show a file doesn't count: they're read from the empty tree.
+        let mut plain = list str;
+        push(plain, "GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+        let (diff, dc) = tgit_wary(dir, p.id, plain, words("diff --no-color --no-ext-diff --no-textconv --no-renames " + p.tip + " " + commit));
+        if (dc != 0) { hold(db, dir, x, "what it changes is over 50 MB, or takes git too long to show"); return x, false; }
+        let risks = risks_in(diff + "\n");
         if (len(risks) > 0) { hold(db, dir, x, risks_text(risks, 300)); return x, false; }
     }
     let _s = landing_set(db, l.id, "checking", "");
@@ -512,14 +551,14 @@ fn cut_tail(s: str, max: int) -> str {
 fn hold(db: Db, dir: str, x: Line, why: str) {
     let _s = landing_set(db, x.l.id, "held", why);
     team_log(dir, "task " + str(x.l.task_id) + ": landing " + str(x.l.id) + " is held: " + plain_line(why, 300));
-    let _e = event_add(db, "held", x.l.task_id, x.l.worker, "landing " + str(x.l.id) + " (" + x.l.what + "): " + plain_line(why, 400));
+    let _e = event_add(db, "held", x.l.task_id, x.l.worker, held_text(x.l.id, x.l.what, plain_line(why, 400)));
 }
 
 // Finished tasks of projects whose last part isn't on the line yet: the
 // part is what the run's end collected (changes.diff).
 fn last_parts(db: Db, dir: str) {
     let (st, pe) = db_prepare(db, "SELECT " + task_cols() + " FROM tasks t WHERE project_id > 0 AND state = 'done' AND verify = '' AND NOT EXISTS " +
-        "(SELECT 1 FROM landings l WHERE l.task_id = t.id AND (l.state IN ('waiting', 'checking') OR (l.last = 1 AND l.at >= t.finished_at AND l.state IN ('held', 'landed')))) ORDER BY id");
+        "(SELECT 1 FROM landings l WHERE l.task_id = t.id AND (l.state IN ('waiting', 'checking', 'held') OR (l.last = 1 AND l.at >= t.finished_at AND l.state = 'landed'))) ORDER BY id");
     if (pe != ok) { return; }
     let mut due = list Task;
     while (true) {

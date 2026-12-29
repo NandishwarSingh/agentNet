@@ -75,6 +75,13 @@ on PATH is the ordinary one, for the code. The program's own file tools could
 still be pointed at the login by the model, so the hook around every tool
 (docs/projects.md) refuses the ones that would read it.
 
+What the program loads into itself matters just as much, since that code can
+read whatever the program can. Command Code loads mods, plugins and provider
+modules, and a worker's code can write all of those into the home. So it starts
+with `--safe-mode`, which leaves mods and plugins out, and with
+profiles/own-code.mjs, a hook in node that refuses any module or add-on whose
+real path is in the home. This needs Node 22.15 or newer.
+
 The repository's own CI runs tools/privacy_check.sh, which fails if a tracked
 file holds a home path, an email address, a token or a login file.
 
@@ -88,10 +95,12 @@ Its login is its own, in `.claude/.credentials.json` in the worker's home. The
 macOS keychain, where your own Claude login is, can't be reached from the
 sandbox. The account's claude.ai connectors (Gmail, Drive and so on) are turned
 off for the run, and so are MCP servers from the repo. Settings, hooks, memory
-and instructions left in the worker's home aren't loaded either, nor is a
-`CLAUDE.md` in the folders above the repo, so one task can't leave Claude
-instructions there for the next. The repo's own `.claude` settings and
-`CLAUDE.md` are loaded.
+and instructions left in the worker's home aren't loaded either, so one task
+can't leave Claude instructions there for the next. Neither are the repo's own
+`.claude` settings, hooks and skills: a line there that sets
+`ANTHROPIC_BASE_URL` sends the login to whatever server it names, which is what
+happened in a test with a made-up login before this was changed. If the repo has
+a `CLAUDE.md`, the prompt tells the worker to read it.
 
 ## Workspaces and your repository
 
@@ -207,8 +216,9 @@ yours starts one, so any of them can queue work and read the results. There's no
 - tests/regressions: one test for each hole a code review found and that was
   then closed, such as terminals.sh, git-hooks.sh and port-squat.sh.
 - tests/team/test_guard.py: a worker's code can't read, copy, link, move,
-  replace or delete its login, in any of twelve ways tried, or borrow the programs that
-  can.
+  replace or delete its login, in any of twelve ways tried, or borrow the
+  programs that can; and node with own-code.mjs refuses seven ways of loading
+  code from the home.
 - tests/team/test_hook.py: file tools pointed at a login are refused, by path,
   through links and through searches of the folders above it.
 - tests/unit/events_text.simp: no control characters reach an event line.

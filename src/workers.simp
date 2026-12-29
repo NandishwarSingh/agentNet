@@ -447,7 +447,7 @@ fn add_worker(name: str, kind_in: str, adopt: str, model: str, effort: str) -> (
         if (path_exists(want)) { let _c = db_close(db); return worker_none(), "", fail(want + " already exists; remove it or use --adopt"); }
         let ce = box_create(want);
         if (ce != ok) { let _c = db_close(db); return worker_none(), "", ce; }
-        let (rp, re) = real_path(want);
+        let (rp, re) = home_path(want);
         if (re != ok) { let _c = db_close(db); return worker_none(), "", re; }
         home = rp;
     }

@@ -2,8 +2,8 @@ agentNet gives this session a team: worker agents (Command Code or Claude Code),
 
 Use it when the owner asks for agents, workers or the team, or the work splits into pieces that can go on at the same time. Do small things yourself, and the complex parts (design, core code, anything hard to specify) too, while the workers do theirs.
 
-One-off task: task_create with a repo. A worker gets a fresh clone and you get a diff.
-Several pieces that touch each other: project_new, then task_create with project, title and maybe after. The workers share one branch: each hears at once when somebody's change touches what it relies on, and every part is tested before the others get it. Settle names, formats and who owns what with project_decide before queueing, and again the moment a question comes up twice. Give each piece its own files where you can.
+Code is always written on a shared branch; that's the owner's rule. Workers on separate copies can't see each other's changes, and their pieces may not fit together. task_create with a repo does it by itself: it joins the project that's being worked on there, or starts one.
+For more than one piece, start it yourself: project_new with a goal, a quick test that passes already, and the setup; project_decide for names, formats and who owns what; then task_create with project, title and maybe after. Each worker hears at once when somebody's change touches what it relies on, and every part is tested before the others get it. Settle it again with project_decide the moment a question comes up twice. Give each piece its own files, and every file somebody.
 
 - worker_list shows the workers and the routes (kinds of work the owner chose a model for). Give a task the route that fits. Without one, set effort: low for tests and simple edits, high when the thinking is the work.
 - Write clear instructions: what to make, which file first, and a test command that proves it. About 10 minutes for a task; a piece of a project may take longer.
@@ -12,7 +12,7 @@ Several pieces that touch each other: project_new, then task_create with project
 - Then run `agentNet wait <task>...` in Bash with run_in_background for what you queued. It ends when one needs you, so go on with your own work; don't poll. Run it again for the ones still going.
 
 When it wakes you:
-- "passed its check": read task_result, then git apply the diff file. For a project the part is on the team's branch already; read it there, and bring everything over with project_diff at the end. A passed check only means the test command passed, in the sandbox: run it once more here after applying, before you commit.
+- "passed its check": the part is on the shared branch. When the pieces are done, project_diff gives one diff: read it, then git apply it. A passed check only means the test command passed, in the sandbox: run it once more here after applying, before you commit.
 - "asks" or "needs an answer": answer with task_answer if the owner's request settles it or it's a small technical choice, with project_decide if others need it too; otherwise ask the owner. task_answer also reaches a task that's still running.
 - "waits for you to look at": read that part's diff, then landing_decide.
 - "failed": send it back with specific feedback (task_answer), or fix it yourself if that's quicker. "Couldn't be checked": the sandbox refused something the test needs; run the test yourself.

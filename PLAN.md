@@ -64,6 +64,7 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-29: agentNet is used from any Claude Code session instead of one boss session it starts itself (phase E). `agentNet up` still opens such a session. The working rules come from the MCP server's `instructions`, which Claude Code loads at the start of a session and cuts at 4,096 characters.
 - 2026-12-29: A session waits with `agentNet wait <task>...`, run by Claude Code in the background, not with an MCP tool. Tried both in a real interactive session: results of both arrived by themselves, but the slow tool call held the session until Claude Code moved it to the background (two minutes by default). Waiting by task id also means that several sessions can share the workers without hearing about each other's tasks.
 - 2026-12-29: Research is a task like any other, on a built-in repo with a check of its own, so the queue, retries, handoffs and answers work for it unchanged.
+- 2026-12-29: The owner made it a rule that code a session hands out is always written on a shared branch. `task_create` with a repo joins the project under way there or starts one. Why: in F9 three separate copies gave pieces that didn't fit together. `agentNet task` by hand is unchanged.
 
 ## Phases
 
@@ -84,6 +85,7 @@ Those numbers are the baseline phase D is measured against.
 | B | Done 2026-12-22: gate holds (a real task queued over MCP, done by cc-agent, checked by agentNet's own test run, one event line, no boss turns in between) |
 | C | Gate holds 2026-12-22 (tests/gates/phase-c.sh): during 5 tasks a busy worker was removed, one added, the network cut for 2 minutes (simulated inside the fake workers) and a quota hit; all 5 ended done, none lost, none finished twice or ran twice at once. Also on real workers: a busy worker removed and its task finished by another, re-adopted while the service ran, and a real --resume follow-up. |
 | D | Gate holds 2026-12-22: 68,162 boss input tokens per merged task (gate 10 million), 0 check-ins that found nothing, median 11 s to a verdict (gate 5 minutes), on ten small tasks. D1 to D10 done. D11 to D13 close gaps found afterwards |
+| F | Gate holds 2026-12-29: three workers rebuilt a library on a shared branch with no conflict fixed by the boss, 45 of 45 planted changes caught (25 Command Code, 20 Claude Code), measured against separate copies and one worker. F4 and F5 are partial |
 
 ## Phase A: Foundation (about 21.5 h)
 
@@ -192,14 +194,14 @@ they work, and have no fixed time limit. How it works: docs/projects.md.
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| F1 | A project and its page | A project has a goal, pieces, decisions and lessons; every worker starts with a page made for its piece, and a decision made later reaches the running ones; tests cover both | 4 h | doing | core | |
-| F2 | The hook around every tool | A change that touches what a worker read, changed or calls is merged into its copy and shown before its next write; anything else is merged in silence; tests against a real git repository | 6 h | doing | core | |
-| F3 | The landing line | Parts are merged, tested and landed one at a time, the branch moves only to a commit that was tested, and a part that fails goes back to its worker with the output | 5 h | doing | core | |
-| F4 | Set-up copies | The setup runs once, each worker and check starts from a copy of it, and a real project's first build takes under a minute | 3 h | doing | core | |
-| F5 | Long pieces | A run that stops getting anywhere hands over to a fresh one in the same copy, and one that never gets anywhere ends; no limit otherwise under 4 hours | 3 h | doing | core | |
-| F6 | Talking to a running worker | An answer or a note reaches a task in the middle of its run, in a project or not, and a question a worker asks reaches the boss without stopping it | 2 h | doing | core | |
-| F7 | Logins kept from the code | A worker's code can't read its login by any way we know, and both real programs still work | 3 h | doing | security | |
-| F8 | Attack it | A hostile worker's ways in through the mail folder, the diffs and the shared repository are each tried in a test, and the ones that worked are closed | 2 h | doing | security | |
-| F9 | Measure it | One Commit0 repository done by three workers on a shared branch, by three on separate copies and by one alone: tests passed, time, tokens and conflicts, in BENCHMARKS.md with the raw results | 2 h | doing | bench | |
+| F1 | A project and its page | A project has a goal, pieces, decisions and lessons; every worker starts with a page made for its piece, and a decision made later reaches the running ones; tests cover both | 4 h | done 2026-12-29: src/brain.simp; test_projects.py covers the page and a decision reaching a running worker, and in F9 notes were read 1 to 11 s after they were sent | core | |
+| F2 | The hook around every tool | A change that touches what a worker read, changed or calls is merged into its copy and shown before its next write; anything else is merged in silence; tests against a real git repository | 6 h | done 2026-12-29: src/hook.simp, 30 tests on a real git repository; real workers fitted 25 of 25 planted changes (Command Code) and 20 of 20 (Claude Code) | core | |
+| F3 | The landing line | Parts are merged, tested and landed one at a time, the branch moves only to a commit that was tested, and a part that fails goes back to its worker with the output | 5 h | done 2026-12-29: src/team.simp; 7 parts landed one at a time in F9, a part that fails goes back with the output (test_projects.py) | core | |
+| F4 | Set-up copies | The setup runs once, each worker and check starts from a copy of it, and a real project's first build takes under a minute | 3 h | partial 2026-12-29: set up once and copied, and marshmallow's three workers started 20 s after the project did; not tried on a big build | core | |
+| F5 | Long pieces | A run that stops getting anywhere hands over to a fresh one in the same copy, and one that never gets anywhere ends; no limit otherwise under 4 hours | 3 h | partial 2026-12-29: hand-over and the end of runs that get nowhere are tested with stand-in workers; a real worker ran 56 minutes in one piece, but no real job has needed a hand-over yet | core | |
+| F6 | Talking to a running worker | An answer or a note reaches a task in the middle of its run, in a project or not, and a question a worker asks reaches the boss without stopping it | 2 h | done 2026-12-29: an answer reaches a running task in a project or not, and a question reaches the boss while the worker goes on (test_projects.py); both happened in F9 | core | |
+| F7 | Logins kept from the code | A worker's code can't read its login by any way we know, and both real programs still work | 3 h | done 2026-12-29: src/guard.simp and profiles/own-code.mjs, tests/team/test_guard.py; three ways that got a made-up login out are closed, and both real programs work | security | |
+| F8 | Attack it | A hostile worker's ways in through the mail folder, the diffs and the shared repository are each tried in a test, and the ones that worked are closed | 2 h | done 2026-12-29: 16 attacks worked and are closed, a test for each in tests/team/test_hostile.py | security | |
+| F9 | Measure it | One Commit0 repository done by three workers on a shared branch, by three on separate copies and by one alone: tests passed, time, tokens and conflicts, in BENCHMARKS.md with the raw results | 2 h | done 2026-12-29: BENCHMARKS.md. Shared branch 1,229 of 1,229 in 16 min, separate copies 0 (958 with two files filled in) in 34, one worker 1,229 in 56 with four lost connections. One run each | bench | |
 
 Exit: the gate in the table above, with the measurements in BENCHMARKS.md, good or bad.

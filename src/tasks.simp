@@ -297,6 +297,12 @@ fn task_tries(db: Db, id: int, kind: str) -> int {
     return n;
 }
 
+// A run got somewhere before its connection dropped, so the drops before it
+// don't count any more, up to `max` retries of the task in all.
+fn task_drops_forget(db: Db, id: int, max: int) {
+    let _e = db_exec(db, "UPDATE tasks SET connection_tries = 0 WHERE attempts < " + str(max) + " AND id = " + str(id));
+}
+
 // After a retried failure: count it, in all and for its kind, and keep the
 // task out of reach until `not_before` (unix ms).
 fn task_retry_later(db: Db, id: int, kind: str, not_before: int) -> error {

@@ -10,7 +10,71 @@ per merged task, no empty check-ins, and 11 seconds from check to verdict.
 Its tasks are much smaller than most of what the old setup did, so read the
 comparison as "the boss's overhead is gone", not as a like-for-like speedup.
 
-## What is measured
+## Projects: a shared branch, separate copies, or one worker (2026-12-29)
+
+The question: does it help workers to share a branch and hear about each
+other's changes while they work? The job is marshmallow from Commit0, a Python
+library with the bodies of 70 functions taken out (some helpers are gone
+entirely) and 1,229 tests that say what they should do. Every worker is Command
+Code with DeepSeek V4.1 Flash at effort high.
+
+| Way of working | Tests passing | Time | Tokens in | Tokens out |
+|---|---|---|---|---|
+| Three workers on a shared branch (a project) | 1,229 | 16.2 min | 26.6 M | 263 k |
+| Three workers on separate copies, diffs put together at the end | 0; 958 with two files filled in | 34.1 min | 29.1 M | 354 k |
+| One worker | 1,229 | 56.1 min | 20.6 M | 248 k |
+
+No conflict had to be fixed by hand in any of them.
+
+Separate copies got 0 because a class in a file that no part covered was
+incomplete, and nothing loads without it. On the shared branch a worker ran into
+that, asked, and added it for everybody. On separate copies each worker finished
+its own files, and none could see that the whole didn't work. With that file
+and one more taken from the shared-branch run, 958 pass. Most of the rest fail on
+one helper that one worker called and another was expected to have written.
+
+One worker got everything right too, and used the fewest tokens. So on a job this
+size, sharing a branch buys time, not better code.
+
+Read these with care:
+
+- One run each, on one library. DeepSeek may have seen marshmallow in training,
+  the same for all three.
+- The times aren't like for like. The one worker lost its connection four times
+  and started reading again each time (agentNet has since learned to go on with
+  the same conversation). One of the separate workers hit the 30-minute limit of
+  a task on its own, which cost it about 4 minutes. The shared-branch run had
+  neither.
+- The one worker found the library's manual in the repository and read it. None
+  of the others did.
+- The project's first test couldn't pass on the unfinished library. agentNet said
+  so, and it was changed two minutes in.
+
+### A change that lands under a worker
+
+`tools/bench/planted.py` has a real worker read a module and wait. A stand-in
+teammate then lands a change to it: another name, order of arguments or unit.
+Half the changes land only once the worker is on its way to write. The result
+counts when it fits the module as it is now.
+
+| Worker | Results that fit |
+|---|---|
+| Command Code, DeepSeek V4.1 Flash | 25 of 25 |
+| Claude Code, Opus | 20 of 20 |
+
+Raw results: [tools/bench/results/2026-12-29-projects.json](tools/bench/results/2026-12-29-projects.json).
+M5 MacBook Air, 16 GB, macOS 26.5.2, Command Code 1.100.1, Claude Code 2.1.358. To run it again:
+
+```sh
+mkdir bench && cd bench
+python3 ../tools/bench/commit0.py prepare marshmallow marshmallow
+python3 ../tools/bench/arms.py marshmallow team w1,w2,w3
+python3 ../tools/bench/arms.py marshmallow apart w1,w2,w3
+python3 ../tools/bench/arms.py marshmallow solo w1
+python3 ../tools/bench/planted.py w1 --runs 5
+```
+
+## The boss's overhead: what is measured
 
 Boss input tokens per merged task. The boss is a Claude Code session run
 headless (`claude -p --output-format stream-json`). Every API call it makes

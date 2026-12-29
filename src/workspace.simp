@@ -174,15 +174,36 @@ fn handoff_note(dir: str, id: int) -> str {
 }
 
 // Text for between <<< and >>> lines: a line of its own that starts with
-// >>> would end the fence early, so it's marked.
+// >>> would end the fence early, so it's marked. So is one that only looks
+// like it: after a carriage return or a line break of Unicode's own, or
+// after characters that don't show.
 fn fence_safe(text: str) -> str {
     let (lines, _se) = str_split(text, "\n");
     let mut out = list str;
     for (i in 0..len(lines)) {
         if (str_starts_with(str_trim(lines[i]), ">>>")) { push(out, "| " + lines[i]); }
+        else if (str_contains(lines[i], ">>>")) { push(out, fence_safe_inside(lines[i])); }
         else { push(out, lines[i]); }
     }
     return str_join(out, "\n");
+}
+
+// Marks each >>> in a line that has no plain character in front of it.
+fn fence_safe_inside(line: str) -> str {
+    let mut out = list str;
+    let mut from = 0;
+    let mut at = str_find(line, ">>>");
+    while (at >= 0) {
+        let mut k = at - 1;
+        while (k >= 0 && (line[k] == ' ' || line[k] == '\t')) { k = k - 1; }
+        if (k < 0 || line[k] < 32 || line[k] >= 127) {
+            push(out, substr(line, from, at) + "| ");
+            from = at;
+        }
+        at = str_find_from(line, ">>>", at + 3);
+    }
+    push(out, substr(line, from, len(line)));
+    return str_join(out, "");
 }
 
 // Written when a run starts, removed when its workspace is made again: a

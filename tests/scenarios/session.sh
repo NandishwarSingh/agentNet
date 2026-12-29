@@ -79,6 +79,7 @@ out, code, took = wait(2)
 check("a task that's already over ends the wait at once", code == 0 and "passed its check" in out and took < 2, (out, took))
 t = tool("task_create", instructions="fake:simple bad test", repo=repo, test="false")
 check("the service isn't started twice", "Started" not in t, t)
+wait(3)  # sent back to its worker twice before it counts as failed
 t = tool("task_create", instructions="fake:hang behind it", repo=repo)
 out, code, _ = wait(3, 4)
 check("wait ends at the first one that needs the session", code == 0 and "task 3 failed its check" in out and "still going: 4" in out, out)

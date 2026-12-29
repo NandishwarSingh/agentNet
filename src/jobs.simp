@@ -19,13 +19,14 @@ struct Job {
     deadline: int,
     started: bool,
     keep: int,       // bytes of output to keep (the last ones), 0 for all
+    kept: int,       // bytes in parts
     exited: bool,    // the program has ended; its pipes may still be open
     code: int,
     grace_end: int,  // when to stop waiting for those pipes
 }
 
 fn job_none() -> Job {
-    return Job { pid: -1, out_fd: -1, err_fd: -1, out: "", parts: list str, err: "", deadline: 0, started: false, keep: 1048576, exited: false, code: -1, grace_end: 0 };
+    return Job { pid: -1, out_fd: -1, err_fd: -1, out: "", parts: list str, kept: 0, err: "", deadline: 0, started: false, keep: 1048576, exited: false, code: -1, grace_end: 0 };
 }
 
 fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (Job, error) {
@@ -84,6 +85,10 @@ fn job_open(j: Job) -> bool {
 }
 fn job_late(j: Job) -> bool { return j.started && now_ms() >= j.deadline; }
 
+// All of an output still has an end: over this, more than any diff that's
+// taken in, a job would only be filling the memory, and the rest is let go.
+fn job_keep_most() -> int { return 32000000; }
+
 // Keep at most the last `max` bytes of what a job printed.
 fn keep_tail(s: str, max: int) -> str {
     if (max <= 0 || len(s) <= max) { return s; }
@@ -99,7 +104,7 @@ fn job_step(j_in: Job, rev_out: int, rev_err: int) -> Job {
     if (j.out_fd >= 0 && poll_ready(rev_out)) {
         let (chunk, re) = fd_read(j.out_fd, 65536);
         if (re != ok || len(chunk) == 0) { let _x = fd_close(j.out_fd); j.out_fd = -1; }
-        else if (j.keep == 0) { push(j.parts, chunk); }
+        else if (j.keep == 0) { if (j.kept < job_keep_most()) { push(j.parts, chunk); j.kept = j.kept + len(chunk); } }
         else { j.out = keep_tail(j.out + chunk, j.keep); }
     }
     if (j.err_fd >= 0 && poll_ready(rev_err)) {

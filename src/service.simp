@@ -179,7 +179,7 @@ fn begin_warms(db: Db, dir: str, verifies: list Verify, lines: list Line, warms_
         let old = warm_old(db, dir, ps[i], lines);
         if (old == 0) { continue; }
         let home = warm_home(dir, ps[i].id, old);
-        let (real, re) = real_path(home);
+        let (real, re) = home_path(home);
         if (re != ok) { continue; }
         let (j, e) = clear_start(real, port);
         if (e == ok) { push(warms, Warm { project_id: ps[i].id, n: old, tip: "", stage: "clear", job: j, port_lo: port, home: real }); }
@@ -469,7 +469,7 @@ fn cmd_serve(args: list str) -> int {
 fn pass_env() -> list str {
     let mut e = list str;
     let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS",
-        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS", "AGENTNET_QUIET_MS", "AGENTNET_PIECE_MS", "AGENTNET_WARM_MS", "AGENTNET_HOME_PROGRAMS"];
+        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS", "AGENTNET_QUIET_MS", "AGENTNET_PIECE_MS", "AGENTNET_WARM_MS", "AGENTNET_GIT_CPU_S", "AGENTNET_HOME_PROGRAMS"];
     for (i in 0..len(names)) {
         let (v, has) = env(names[i]);
         if (names[i] == "AGENTNET_HOME" && has) {
