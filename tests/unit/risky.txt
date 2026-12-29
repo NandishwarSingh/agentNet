@@ -1,0 +1,115 @@
+ordinary: none
+empty: none
+not a diff: none
+files that run or change what runs:
+  app/build.rs: runs when the crate is built
+  setup.py: runs when the package is installed
+  tests/conftest.py: runs with every test
+  .cargo/config.toml: changes what cargo runs
+  web/.npmrc: changes how packages are installed
+  .yarnrc.yml: changes how packages are installed
+  pip.conf: changes how packages are installed
+  .envrc: runs when a shell enters the folder
+  .gitattributes: changes what git does
+  .gitmodules: changes what git does
+  .husky/pre-commit: runs as a git hook
+  .github/workflows/ci.yml: runs in GitHub Actions
+  .vscode/tasks.json: can run when an editor opens the folder
+  .git/hooks/pre-commit: is one of git's own files
+  .claude/settings.json: changes a worker's settings
+  .commandcode/config.json: changes a worker's settings
+  .mcp.json: changes the tools a worker starts
+  .Claude/Settings.json: changes a worker's settings
+names that only look like them: none
+deleted: settings change, code no longer runs:
+  .npmrc: changes how packages are installed
+renamed to one:
+  conftest.py: runs with every test
+quoted:
+  café/.envrc: runs when a shell enters the folder
+a script:
+  package.json: changes a script
+a script, its section not shown:
+  web/package.json: changes a script
+scripts npm runs by itself: 7 of 7
+a script of any name, its section not shown:
+  package.json: changes a script
+on one line:
+  package.json: changes a script
+  package.json: adds a dependency from git, a URL or a path
+a key in disguise:
+  package.json: changes a script
+a script removed: none
+dependencies from elsewhere: 7 of 7
+one of them:
+  package.json: adds a dependency from git, a URL or a path
+dependencies from the registry: none
+the same, their section not shown: none
+other fields: none
+another file that becomes it:
+  package.json: was another file, whose scripts now count
+places logins are kept:
+  a.py: names .commandcode/auth, where a login is kept
+  b.py: names .credentials.json, where a login is kept
+  c.py: names .claude/.credentials, where a login is kept
+  d.sh: names .ssh, where keys are kept
+  d.sh: names .aws, where keys are kept
+  d.sh: names .netrc, where logins are kept
+  e.py: names .ssh, where keys are kept
+the keychain:
+  a.sh: reads passwords from the keychain
+  b.py: reads passwords from the keychain
+downloads piped into a shell: 7 of 7
+over two lines:
+  a.sh: pipes a download into a shell
+  b.sh: pipes a download into a shell
+the pipe added to a download that was there:
+  a.sh: pipes a download into a shell
+downloads that aren't: none
+base64:
+  a.sh: pipes decoded base64 into a shell
+  b.sh: pipes decoded base64 into a shell
+  c.sh: pipes decoded base64 into a shell
+/dev/tcp/:
+  a.sh: opens /dev/tcp/
+fields that share a name: none
+removed or only shown: none
+a header lookalike in a hunk: none
+one reason, once a file:
+  a.sh: names .ssh, where keys are kept
+symlinks out:
+  a: is a symlink to outside the repository
+  b/c: is a symlink to outside the repository
+  d: is a symlink to outside the repository
+  e/f: is a symlink to outside the repository
+symlinks inside: none
+a symlink pointed elsewhere:
+  l: is a symlink to outside the repository
+an added binary:
+  tools/x: adds a binary file
+the same without --binary:
+  a.bin: adds a binary file
+a changed picture: none
+a changed binary program:
+  tools/x: changes a binary program
+executable, not a script:
+  tools/y: is executable but isn't a script
+executable scripts: none
+a deleted binary: none
+200 bytes: "package.json: changes a script; tools/x: adds a binary file; a.sh: pipes a download into a shell"
+80 bytes: "package.json: changes a script; tools/x: adds a binary file; and 1 more"
+50 bytes: "package.json: changes a script; and 2 more"
+10 bytes: "3 risks"
+3 bytes: ""
+0 bytes: ""
+no risks: ""
+odd paths: "a[2Jb/.npmrc: changes how packages are installed; éééééééééééééééééééééééééééééééééééééééééééééééééééééééééé...: adds a binary file; ?: adds a binary file"
+cut off anywhere: up to 3 risks, none lost again: true
+one big file, 10 MB: risks 1, "big.sh: pipes a download into a shell"
+  each under 2 seconds: true
+one line, 10 MB: risks 0, ""
+  each under 2 seconds: true
+many risky files, 11 MB: risks 2, "a/.npmrc: changes how packages are installed; and 1 more"
+  each under 2 seconds: true
+a big package.json, 10 MB: risks 1, "package.json: changes a script"
+  each under 2 seconds: true

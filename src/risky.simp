@@ -1,0 +1,439 @@
+// Does a change deserve a person's or the boss's eyes before other workers
+// run it? Looks in a git diff for files that run by themselves or change what
+// other programs run, for added lines that name the places logins are kept or
+// ways to send them out, for symlinks out of the repository, and for binaries.
+//
+// It points at things to look at, it doesn't prove a change safe: code can do
+// harm without any of these. Only what the change brings in counts, so a
+// removed line is no risk. The reasons are fixed texts; nothing a worker wrote
+// ends up in them. Paths are compared without case, as macOS does.
+
+import "../.toolchain/simple/lib/strings.simp";
+import "outline.simp";
+
+struct Risk { path: str, why: str }
+
+// ---- paths ----
+
+fn risk_base(path: str) -> str {
+    let mut i = len(path);
+    while (i > 0 && path[i - 1] != '/') { i = i - 1; }
+    return substr(path, i, len(path));
+}
+
+// Why touching this path, even to delete it, changes what other programs do;
+// "" when it doesn't.
+fn risk_settings(path: str) -> str {
+    let p = "/" + str_to_lower(path);
+    let base = risk_base(p);
+    if (str_contains(p, "/.git/")) { return "is one of git's own files"; }
+    if (str_contains(p, "/.claude/") || str_contains(p, "/.commandcode/")) { return "changes a worker's settings"; }
+    if (base == ".mcp.json") { return "changes the tools a worker starts"; }
+    if (str_ends_with(p, "/.cargo/config.toml") || str_ends_with(p, "/.cargo/config")) { return "changes what cargo runs"; }
+    if (base == ".npmrc" || str_starts_with(base, ".yarnrc") || base == "pip.conf") { return "changes how packages are installed"; }
+    if (base == ".gitattributes" || base == ".gitmodules") { return "changes what git does"; }
+    return "";
+}
+
+// Why a file at this path runs without anyone starting it; "" when it doesn't.
+fn risk_runs(path: str) -> str {
+    let p = "/" + str_to_lower(path);
+    let base = risk_base(p);
+    if (base == "build.rs") { return "runs when the crate is built"; }
+    if (base == "setup.py") { return "runs when the package is installed"; }
+    if (base == "conftest.py") { return "runs with every test"; }
+    if (base == ".envrc") { return "runs when a shell enters the folder"; }
+    if (str_contains(p, "/.husky/")) { return "runs as a git hook"; }
+    if (str_contains(p, "/.github/workflows/")) { return "runs in GitHub Actions"; }
+    if (str_ends_with(p, "/.vscode/tasks.json")) { return "can run when an editor opens the folder"; }
+    return "";
+}
+
+// ---- package.json ----
+
+fn risk_has_word(words: str, word: str) -> bool {
+    return len(word) > 0 && len(word) < 40 && !str_contains(word, " ") && str_contains(words, " " + word + " ");
+}
+
+// A dependency that doesn't come from the registry.
+fn risk_far_dependency(value: str) -> bool {
+    let v = str_to_lower(value);
+    if (str_starts_with(v, "npm:") || str_starts_with(v, "workspace:")) { return false; }
+    if (str_contains(v, "://") || str_starts_with(v, "git") || str_starts_with(v, "file:") || str_starts_with(v, "link:")) { return true; }
+    if (str_starts_with(v, "portal:") || str_starts_with(v, "http:") || str_starts_with(v, "https:")) { return true; }
+    if (str_starts_with(v, "bitbucket:") || str_starts_with(v, "gist:") || str_starts_with(v, "ssh:")) { return true; }
+    // "user/repo", "../folder", "~/folder", "folder.tgz"
+    return str_contains(v, "/") || str_ends_with(v, ".tgz") || str_ends_with(v, ".tar.gz");
+}
+
+// "^1.2.3", ">=1 <2", "1.x || 2.x", "latest", "npm:other@1"
+fn risk_version(v: str) -> bool {
+    if (v == "" || v == "latest" || v == "next" || str_starts_with(v, "npm:") || str_starts_with(v, "workspace:")) { return true; }
+    let c = v[0];
+    return (c >= '0' && c <= '9') || c == '^' || c == '~' && !str_starts_with(v, "~/") || c == '*' || c == '>' || c == '<' || c == '=';
+}
+
+// Whether an entry of an unknown part of package.json looks like a script.
+fn risk_like_script(key: str, value: str) -> bool {
+    let known = " preinstall install postinstall preprepare prepare postprepare prepublish prepublishonly prepack postpack dependencies pretest test posttest prebuild build postbuild prestart start poststart dev lint format typecheck clean release ";
+    let fields = " name version description author license homepage repository url email type types typings main module browser packagemanager directory node npm ";
+    let k = str_to_lower(key);
+    if (risk_has_word(known, k)) { return true; }
+    if (risk_has_word(fields, k) || risk_version(value) || risk_far_dependency(value) && !str_contains(value, " ")) { return false; }
+    return str_contains(value, " ") || str_contains(value, "&") || str_contains(value, ";") || str_contains(value, "|") || str_contains(value, "$");
+}
+
+// What the added lines of one hunk of a package.json change: 1 for a script,
+// 2 for a dependency from elsewhere, 3 for both. The hunk's new side is read
+// as pieces of JSON. When the hunk starts inside an object it doesn't show the
+// start of, what the entry looks like has to decide.
+fn risk_package(diff: str, hunk: DiffHunk) -> int {
+    let mut found = 0;
+    let mut depth = 0;
+    let mut floor = 0;         // the shallowest depth so far: at it, the object is unknown
+    let mut scripts = -1;      // the depth "scripts" opened at
+    let mut depends = -1;
+    let mut key = "";
+    let mut key_added = false;
+    let mut last = "";
+    let mut last_added = false;
+    let mut valued = false;    // after a colon
+    let mut p = hunk.from;
+    while (p < hunk.to) {
+        let sign = diff[p];
+        let e = outline_line_end(diff, p);
+        if (sign == '-' || sign == '\\') { p = e + 1; continue; }
+        let added = sign == '+';
+        let mut i = p + 1;
+        while (i < e) {
+            let c = diff[i];
+            if (c == '"') {
+                let from = i + 1;
+                i = from;
+                while (i < e && diff[i] != '"') {
+                    if (diff[i] == '\\') { i = i + 1; }
+                    i = i + 1;
+                }
+                let mut to = i;
+                if (to > e) { to = e; }
+                // nothing here needs more than the start of a long text
+                if (to > from + 4000) { to = from + 4000; }
+                let text = substr(diff, from, to);
+                if (!valued) { last = text; last_added = added; }
+                else {
+                    valued = false;
+                    if (added || key_added) {
+                        let unknown = depth == floor && !(hunk.new_start <= 1 && floor == 0);
+                        if (scripts >= 0) { found = found | 1; }
+                        else if (depends >= 0) { if (risk_far_dependency(text)) { found = found | 2; } }
+                        // no one writes a key with escapes in it but to hide it
+                        else if (str_contains(key, "\\")) { found = found | 1; }
+                        else if (unknown) {
+                            let fields = " homepage repository url bugs funding author license main module types typings browser bin man directory import require default node type email name description ";
+                            if (risk_like_script(key, text)) { found = found | 1; }
+                            else if (!risk_has_word(fields, str_to_lower(key)) && !str_starts_with(key, ".") && !risk_version(text) && risk_far_dependency(text) && !str_contains(text, " ")) { found = found | 2; }
+                        }
+                        if (found == 3) { return found; }
+                    }
+                }
+            }
+            else if (c == ':') { key = last; key_added = last_added; valued = true; }
+            else if (c == ',') { valued = false; }
+            else if (c == '[') { valued = false; }
+            else if (c == '{') {
+                depth = depth + 1;
+                if (valued && scripts < 0 && key == "scripts") { scripts = depth; }
+                if (valued && depends < 0 && (str_ends_with(key, "ependencies") || key == "overrides" || key == "resolutions")) { depends = depth; }
+                if (valued && str_contains(key, "\\") && (added || key_added)) { found = found | 1; }
+                valued = false;
+            }
+            else if (c == '}') {
+                if (depth == scripts) { scripts = -1; }
+                if (depth == depends) { depends = -1; }
+                depth = depth - 1;
+                if (depth < floor) { floor = depth; }
+                valued = false;
+            }
+            i = i + 1;
+        }
+        p = e + 1;
+    }
+    return found;
+}
+
+// ---- added lines ----
+
+fn risk_line_count() -> int { return 10; }
+
+fn risk_line_why(k: int) -> str {
+    if (k == 0) { return "names .commandcode/auth, where a login is kept"; }
+    if (k == 1) { return "names .credentials.json, where a login is kept"; }
+    if (k == 2) { return "names .claude/.credentials, where a login is kept"; }
+    if (k == 3) { return "names .ssh, where keys are kept"; }
+    if (k == 4) { return "names .aws, where keys are kept"; }
+    if (k == 5) { return "names .netrc, where logins are kept"; }
+    if (k == 6) { return "reads passwords from the keychain"; }
+    if (k == 7) { return "pipes a download into a shell"; }
+    if (k == 8) { return "pipes decoded base64 into a shell"; }
+    return "opens /dev/tcp/";
+}
+
+// Whether `word` (lower case) is at i, whatever its case there.
+fn risk_at(s: str, i: int, to: int, word: str) -> bool {
+    let m = len(word);
+    if (i + m > to) { return false; }
+    for (k in 0..m) {
+        let mut c = s[i + k];
+        if (c >= 'A' && c <= 'Z') { c = c + 32; }
+        if (c != word[k]) { return false; }
+    }
+    return true;
+}
+
+// The same for a whole word, with nothing around it that could be part of
+// one: the sh of run.sh is none.
+fn risk_word(s: str, from: int, i: int, to: int, word: str) -> bool {
+    if (i > from && (outline_ident(s[i - 1]) || s[i - 1] == '-' || s[i - 1] == '.')) { return false; }
+    if (!risk_at(s, i, to, word)) { return false; }
+    let e = i + len(word);
+    return e >= to || !(outline_ident(s[e]) || s[e] == '-');
+}
+
+// .ssh and the like: a folder's name in a path or in quotes, not a field.
+fn risk_folder(s: str, from: int, i: int, to: int, word: str) -> bool {
+    if (!risk_at(s, i, to, word)) { return false; }
+    let e = i + len(word);
+    if (e < to && s[e] == '/') { return true; }
+    if (e < to && (outline_ident(s[e]) || s[e] == '-' || s[e] == '.' || s[e] == '(')) { return false; }
+    return i > from && (s[i - 1] == '/' || s[i - 1] == '"' || s[i - 1] == '\'' || s[i - 1] == '`' || s[i - 1] == '\\');
+}
+
+// Whether the command after a pipe, from i on, is a shell: sh, /bin/bash,
+// sudo -E bash, env X=1 zsh, "$SHELL".
+fn risk_shell_after(s: str, from: int, to: int) -> bool {
+    let mut i = from;
+    while (i < to) {
+        while (i < to && (s[i] == ' ' || s[i] == '\t' || s[i] == '"' || s[i] == '\'' || s[i] == '\\' || s[i] == '&')) { i = i + 1; }
+        let mut a = i;
+        let mut assigns = false;
+        while (i < to) {
+            let c = s[i];
+            if (c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '|' || c == ';' || c == '&' || c == ')' || c == '`' || c == '<' || c == '>' || c == '\\' || c == ',') { break; }
+            if (c == '/') { a = i + 1; }
+            if (c == '=') { assigns = true; }
+            i = i + 1;
+        }
+        if (i == a) { return false; }
+        if (outline_word(s, a, i, "sh") || outline_word(s, a, i, "bash") || outline_word(s, a, i, "zsh") || outline_word(s, a, i, "dash") || outline_word(s, a, i, "ksh")) { return true; }
+        if (outline_word(s, a, i, "$SHELL") || outline_word(s, a, i, "${SHELL}")) { return true; }
+        let skip = assigns || s[a] == '-' || outline_word(s, a, i, "sudo") || outline_word(s, a, i, "env") ||
+                   outline_word(s, a, i, "command") || outline_word(s, a, i, "exec") || outline_word(s, a, i, "nohup");
+        if (!skip) { return false; }
+    }
+    return false;
+}
+
+// What the added lines of a hunk hold, as bits: 1 << k for risk_line_why(k).
+// A command may go on over several lines, after a \ or a |; then it counts
+// when any of them was added.
+fn risk_lines(diff: str, hunk: DiffHunk, known: int) -> int {
+    let mut found = known;
+    let mut goes_on = false;
+    let mut piped = false;     // the line before ended in a pipe
+    let mut touched = false;   // the command has an added line
+    let mut download = false;  // curl or wget came by
+    let mut coded = false;     // base64 came by
+    let mut decoded = false;   // and it decodes
+    let mut shell = false;     // bash, sh, eval came by
+    let mut inner = false;     // then $( or <( or `
+    let mut p = hunk.from;
+    while (p < hunk.to) {
+        let sign = diff[p];
+        let mut e = p;
+        while (e < hunk.to && diff[e] != '\n') { e = e + 1; }
+        if (sign == '-' || sign == '\\') { p = e + 1; continue; }
+        let from = p + 1;
+        let added = sign == '+';
+        if (!goes_on) { touched = false; download = false; coded = false; decoded = false; shell = false; inner = false; piped = false; }
+        if (added) { touched = true; }
+        if (piped && touched && risk_shell_after(diff, from, e)) {
+            if (download) { found = found | (1 << 7); }
+            if (decoded) { found = found | (1 << 8); }
+        }
+        let mut i = from;
+        while (i < e) {
+            let c = diff[i];
+            if (c == ' ') { }
+            else if (c == '.') {
+                if (added) {
+                    if (risk_at(diff, i, e, ".commandcode/auth")) { found = found | 1; }
+                    else if (risk_at(diff, i, e, ".credentials.json")) { found = found | 2; }
+                    else if (risk_at(diff, i, e, ".claude/.credentials")) { found = found | 4; i = i + 19; }
+                    else if (risk_folder(diff, from, i, e, ".ssh")) { found = found | 8; }
+                    else if (risk_folder(diff, from, i, e, ".aws")) { found = found | 16; }
+                    else if (risk_at(diff, i, e, ".netrc") && (i + 6 >= e || !outline_ident(diff[i + 6]))) { found = found | 32; }
+                }
+            }
+            else if (c == 'f') {
+                if (added && (risk_at(diff, i, e, "find-generic-password") || risk_at(diff, i, e, "find-internet-password"))) { found = found | 64; }
+            }
+            else if (c == '/') {
+                if (added && risk_at(diff, i, e, "/dev/tcp/")) { found = found | (1 << 9); }
+            }
+            else if (c == 'c') { if (risk_word(diff, from, i, e, "curl")) { download = true; } }
+            else if (c == 'w') { if (risk_word(diff, from, i, e, "wget")) { download = true; } }
+            else if (c == 'b') {
+                if (risk_word(diff, from, i, e, "base64")) { coded = true; }
+                else if (risk_word(diff, from, i, e, "bash")) { shell = true; }
+            }
+            else if (c == 's') { if (risk_word(diff, from, i, e, "sh")) { shell = true; } }
+            else if (c == 'z') { if (risk_word(diff, from, i, e, "zsh")) { shell = true; } }
+            else if (c == 'e') { if (risk_word(diff, from, i, e, "eval")) { shell = true; } }
+            else if (c == '-') {
+                // base64 -d, -D, -di, --decode
+                if (coded && !decoded && i > from && !outline_ident(diff[i - 1])) {
+                    if (risk_at(diff, i, e, "--decode")) { decoded = true; }
+                    let mut k = i + 1;
+                    while (k < e && outline_ident(diff[k])) {
+                        if (diff[k] == 'd' || diff[k] == 'D') { decoded = true; }
+                        k = k + 1;
+                    }
+                    if (k > i + 1) { i = k - 1; }
+                }
+            }
+            else if (c == '`') { if (shell) { inner = true; } }
+            else if (c == '(') { if (shell && i > from && (diff[i - 1] == '$' || diff[i - 1] == '<')) { inner = true; } }
+            else if (c == '|') {
+                if (i + 1 < e && diff[i + 1] == '|') { i = i + 1; }
+                else if (touched && (download || decoded) && risk_shell_after(diff, i + 1, e)) {
+                    if (download) { found = found | (1 << 7); }
+                    if (decoded) { found = found | (1 << 8); }
+                }
+            }
+            i = i + 1;
+        }
+        // sh -c "$(curl ...)" and bash <(curl ...) are the same thing
+        if (touched && inner) {
+            if (download) { found = found | (1 << 7); }
+            if (decoded) { found = found | (1 << 8); }
+        }
+        let mut end = e;
+        while (end > from && str_is_ascii_ws(diff[end - 1])) { end = end - 1; }
+        let slash = end > from && diff[end - 1] == '\\';
+        if (slash) {
+            end = end - 1;
+            while (end > from && str_is_ascii_ws(diff[end - 1])) { end = end - 1; }
+        }
+        piped = end > from && diff[end - 1] == '|' && !(end - 1 > from && diff[end - 2] == '|');
+        goes_on = slash || piped;
+        p = e + 1;
+    }
+    return found;
+}
+
+// ---- whole files ----
+
+// Whether an executable text file is a script: it says so, or its name does.
+fn risk_script(path: str, first: str) -> bool {
+    if (str_starts_with(first, "#!")) { return true; }
+    let base = risk_base(path);
+    let mut dot = len(base) - 1;
+    while (dot >= 0 && base[dot] != '.') { dot = dot - 1; }
+    if (dot < 0) { return false; }
+    return risk_has_word(" sh bash zsh py rb pl js mjs cjs ts ", str_to_lower(substr(base, dot + 1, len(base))));
+}
+
+// The first added line of a file, "" without one.
+fn risk_first_added(diff: str, hunks: list DiffHunk, part: DiffPart) -> str {
+    for (h in part.first_hunk..part.end_hunk) {
+        let mut p = hunks[h].from;
+        while (p < hunks[h].to) {
+            let e = outline_line_end(diff, p);
+            if (diff[p] == '+') { return substr(diff, p + 1, e); }
+            p = e + 1;
+        }
+    }
+    return "";
+}
+
+// Whether a symlink at `path` to `target` leaves the repository. One that
+// goes down and up again (a/../b) counts too: where `a` is a symlink itself,
+// its .. is somewhere else.
+fn risk_link_leaves(path: str, target: str) -> bool {
+    if (len(target) == 0) { return false; }
+    if (target[0] == '/') { return true; }
+    let mut depth = 0;
+    for (i in 0..len(path)) { if (path[i] == '/') { depth = depth + 1; } }
+    let n = len(target);
+    let mut down = false;
+    let mut from = 0;
+    for (i in 0..n + 1) {
+        if (i < n && target[i] != '/') { continue; }
+        if (outline_word(target, from, i, "..")) {
+            depth = depth - 1;
+            if (down || depth < 0) { return true; }
+        }
+        else if (i > from && !outline_word(target, from, i, ".")) { down = true; }
+        from = i + 1;
+    }
+    return false;
+}
+
+fn risks_in(diff: str) -> list Risk {
+    let mut out = list Risk;
+    let mut seen = map str int;
+    let (parts, hunks) = diff_parse(diff);
+    for (f in 0..len(parts)) {
+        let part = parts[f];
+        let new = part.new_path;
+        let old = part.old_path;
+        let mut whys = list str;
+        let mut lines = 0;
+        if (new != "") {
+            push(whys, risk_settings(new));
+            push(whys, risk_runs(new));
+            if (str_to_lower(risk_base(new)) == "package.json") {
+                let mut found = 0;
+                for (h in part.first_hunk..part.end_hunk) { found = found | risk_package(diff, hunks[h]); }
+                if ((found & 1) != 0) { push(whys, "changes a script"); }
+                if ((found & 2) != 0) { push(whys, "adds a dependency from git, a URL or a path"); }
+                // the diff of a rename leaves out what the file already held
+                if (old != "" && str_to_lower(risk_base(old)) != "package.json") { push(whys, "was another file, whose scripts now count"); }
+            }
+            let first = risk_first_added(diff, hunks, part);
+            if (part.mode == "120000") {
+                if (risk_link_leaves(new, first)) { push(whys, "is a symlink to outside the repository"); }
+            }
+            else if (part.binary && part.is_new) { push(whys, "adds a binary file"); }
+            else if (part.binary && part.mode == "100755") { push(whys, "changes a binary program"); }
+            else if (part.is_new && part.mode == "100755" && part.end_hunk > part.first_hunk && !risk_script(new, first)) {
+                push(whys, "is executable but isn't a script");
+            }
+            for (h in part.first_hunk..part.end_hunk) { lines = risk_lines(diff, hunks[h], lines); }
+            for (k in 0..risk_line_count()) { if ((lines & (1 << k)) != 0) { push(whys, risk_line_why(k)); } }
+        }
+        if (old != "" && old != new && !part.is_copy) {
+            let why = risk_settings(old);
+            if (why != "" && !has(seen, old + "\n" + why)) { seen[old + "\n" + why] = 1; push(out, Risk { path: old, why: why }); }
+        }
+        for (w in 0..len(whys)) {
+            let key = new + "\n" + whys[w];
+            if (whys[w] == "" || has(seen, key)) { continue; }
+            seen[key] = 1;
+            push(out, Risk { path: new, why: whys[w] });
+        }
+    }
+    return out;
+}
+
+// "package.json: changes a script; tools/x: adds a binary file", in at most
+// max bytes, cut between items.
+fn risks_text(risks: list Risk, max: int) -> str {
+    let mut pieces = list str;
+    for (i in 0..len(risks)) {
+        let mut text = outline_short(risks[i].path, 120) + ": " + risks[i].why;
+        if (i > 0) { text = "; " + text; }
+        push(pieces, text);
+    }
+    return outline_fit(pieces, max, "risks");
+}

@@ -1,0 +1,1075 @@
+// What a git diff changes, in names: the paths it touches and the functions
+// and types it adds, removes, renames or redefines, so that a note to the
+// other workers can say it in one line.
+//
+// A diff is text a worker had a hand in, so nothing in it is trusted: it may
+// be huge, cut off in the middle, or hold lines made to look like headers.
+// diff_parse reads it once, by position. Inside a hunk only the hunk's own
+// line counts say where it ends; a hunk whose counts don't fit its lines ends
+// at the first line that can't belong to it. risky.simp reads the same parts.
+//
+// Definitions are found by the shape of their first line, one line at a time,
+// for the languages in outline_lang. That's a good guess, not a parser: a
+// definition quoted in a comment or a string counts too.
+
+import "../.toolchain/simple/lib/strings.simp";
+
+struct NameChange { kind: str, name: str, path: str, was: str }
+
+// ---- reading a diff ----
+
+// One file of a diff. old_path is "" for a new file, new_path for a deleted
+// one. mode is the file's mode after the change, "" when the diff doesn't
+// say. Its hunks are first_hunk..end_hunk of the list next to it.
+struct DiffPart {
+    old_path: str,
+    new_path: str,
+    is_new: bool,
+    is_copy: bool,
+    binary: bool,
+    mode: str,
+    first_hunk: int,
+    end_hunk: int,
+}
+
+// The lines of a hunk, from the one after its @@ line up to `to`.
+struct DiffHunk { from: int, to: int, new_start: int }
+
+// A file's header lines, as they are read.
+struct DiffHead {
+    open: bool,
+    names: str,        // what follows "diff --git ", "" without that line
+    names_cut: bool,   // the diff ends in the middle of that line
+    from: str,         // rename from, copy from
+    to: str,           // rename to, copy to
+    minus: str,        // the --- line's path
+    plus: str,         // the +++ line's path
+    is_new: bool,
+    is_deleted: bool,
+    is_copy: bool,
+    binary: bool,
+    mode: str,
+    first_hunk: int,
+}
+
+fn diff_head_empty() -> DiffHead {
+    return DiffHead {
+        open: false, names: "", names_cut: false, from: "", to: "", minus: "", plus: "",
+        is_new: false, is_deleted: false, is_copy: false, binary: false, mode: "", first_hunk: 0
+    };
+}
+
+fn outline_at(s: str, i: int, word: str) -> bool {
+    let m = len(word);
+    if (i + m > len(s)) { return false; }
+    for (k in 0..m) { if (s[i + k] != word[k]) { return false; } }
+    return true;
+}
+
+fn outline_line_end(s: str, from: int) -> int {
+    let n = len(s);
+    let mut i = from;
+    while (i < n && s[i] != '\n') { i = i + 1; }
+    return i;
+}
+
+// Reads a path git put in quotes, starting at the opening quote. Returns it
+// with the position after the closing quote, or -1 when that is missing.
+fn diff_unquote(s: str, start: int) -> (str, int) {
+    let n = len(s);
+    let mut chunks = list str;
+    let mut run = start + 1;
+    let mut i = start + 1;
+    while (i < n) {
+        let c = s[i];
+        if (c == '"') {
+            if (i > run) { push(chunks, substr(s, run, i)); }
+            return str_join_chunks(chunks), i + 1;
+        }
+        if (c != '\\' || i + 1 >= n) { i = i + 1; continue; }
+        if (i > run) { push(chunks, substr(s, run, i)); }
+        let e = s[i + 1];
+        i = i + 2;
+        if (e >= '0' && e <= '7') {
+            let mut v = e - '0';
+            let mut k = 0;
+            while (k < 2 && i < n && s[i] >= '0' && s[i] <= '7') {
+                v = v * 8 + (s[i] - '0');
+                i = i + 1;
+                k = k + 1;
+            }
+            push(chunks, chr(v % 256));
+        }
+        else if (e == 'n') { push(chunks, "\n"); }
+        else if (e == 't') { push(chunks, "\t"); }
+        else if (e == 'r') { push(chunks, chr(13)); }
+        else if (e == 'a') { push(chunks, chr(7)); }
+        else if (e == 'b') { push(chunks, chr(8)); }
+        else if (e == 'v') { push(chunks, chr(11)); }
+        else if (e == 'f') { push(chunks, chr(12)); }
+        else { push(chunks, chr(e)); }
+        run = i;
+    }
+    if (n > run) { push(chunks, substr(s, run, n)); }
+    return str_join_chunks(chunks), -1;
+}
+
+// The path on a rename, copy, --- or +++ line. git ends an unquoted name
+// that has spaces with a tab; one that has a tab is quoted.
+fn diff_line_path(s: str, from: int, to: int) -> str {
+    if (from >= to) { return ""; }
+    if (s[from] == '"') {
+        let (p, _) = diff_unquote(substr(s, from, to), 0);
+        return p;
+    }
+    let mut end = from;
+    while (end < to && s[end] != '\t') { end = end + 1; }
+    return substr(s, from, end);
+}
+
+// Takes the a/ or b/ off.
+fn diff_bare(p: str) -> str {
+    if (len(p) > 2 && (p[0] == 'a' || p[0] == 'b') && p[1] == '/') { return substr(p, 2, len(p)); }
+    return p;
+}
+
+// The two paths of a "diff --git" line. Unquoted names with spaces make it
+// ambiguous: the same name twice is tried first (only a rename has two, and
+// then the rename lines say so), then the first " b/" splits it.
+fn diff_names(names: str, cut: bool) -> (str, str) {
+    let n = len(names);
+    if (n == 0) { return "", ""; }
+    if (names[0] == '"') {
+        let (a, after) = diff_unquote(names, 0);
+        if (after < 0) { return "", ""; }
+        if (cut || after + 1 >= n) { return diff_bare(a), ""; }
+        return diff_bare(a), diff_bare(diff_line_path(names, after + 1, n));
+    }
+    let mid = n / 2;
+    if (n % 2 == 1 && n >= 7 && names[mid] == ' ' && names[1] == '/' && names[mid + 2] == '/') {
+        let mut same = true;
+        let mut i = 2;
+        while (i < mid && same) {
+            same = names[i] == names[mid + 1 + i];
+            i = i + 1;
+        }
+        if (same) {
+            let p = substr(names, 2, mid);
+            return p, p;
+        }
+    }
+    let mut split = str_find(names, " \"b/");
+    if (split < 0) { split = str_find(names, " b/"); }
+    if (split < 0) { return "", ""; }
+    let a = diff_bare(substr(names, 0, split));
+    if (cut) { return a, ""; }
+    return a, diff_bare(diff_line_path(names, split + 1, n));
+}
+
+fn diff_part(h: DiffHead, end_hunk: int) -> DiffPart {
+    let mut old = "";
+    let mut new = "";
+    if (h.from != "" || h.to != "") {
+        old = h.from;
+        new = h.to;
+        // cut off between the two: the first line still has the other one
+        if (old == "" || new == "") {
+            let (a, b) = diff_names(h.names, h.names_cut);
+            if (old == "") { old = a; }
+            if (new == "") { new = b; }
+        }
+    } else {
+        old = h.minus;
+        new = h.plus;
+        if (old == "" && new == "") {
+            let (a, b) = diff_names(h.names, h.names_cut);
+            old = a;
+            new = b;
+        }
+        else if (old == "") { old = new; }
+        else if (new == "") { new = old; }
+    }
+    if (h.is_new) { old = ""; }
+    if (h.is_deleted) { new = ""; }
+    return DiffPart {
+        old_path: old, new_path: new, is_new: h.is_new, is_copy: h.is_copy, binary: h.binary,
+        mode: h.mode, first_hunk: h.first_hunk, end_hunk: end_hunk
+    };
+}
+
+// Reads digits at i. Returns the number, held under 10^12, and where they end.
+fn diff_number(s: str, i: int, to: int) -> (int, int) {
+    let mut v = 0;
+    let mut p = i;
+    while (p < to && s[p] >= '0' && s[p] <= '9') {
+        if (v < 100000000000) { v = v * 10 + (s[p] - '0'); }
+        p = p + 1;
+    }
+    return v, p;
+}
+
+// Reads "@@ -1,2 +3,4 @@" at i. Returns the old and new line counts and the
+// first new line's number; the counts are -1 when it isn't a hunk's header.
+fn diff_hunk_counts(s: str, i: int, to: int) -> (int, int, int) {
+    let (_, p1) = diff_number(s, i + 4, to);
+    let mut p = p1;
+    if (p == i + 4) { return -1, -1, 0; }
+    let mut old = 1;
+    if (p < to && s[p] == ',') {
+        let (v, q) = diff_number(s, p + 1, to);
+        old = v;
+        p = q;
+    }
+    if (!outline_at(s, p, " +")) { return -1, -1, 0; }
+    let (start, p2) = diff_number(s, p + 2, to);
+    if (p2 == p + 2) { return -1, -1, 0; }
+    p = p2;
+    let mut new = 1;
+    if (p < to && s[p] == ',') {
+        let (v, q) = diff_number(s, p + 1, to);
+        new = v;
+        p = q;
+    }
+    if (!outline_at(s, p, " @@")) { return -1, -1, 0; }
+    return old, new, start;
+}
+
+// Where the hunk that starts at `from` with these line counts ends.
+fn diff_hunk_end(s: str, from: int, old_count: int, new_count: int) -> int {
+    let n = len(s);
+    let mut old = old_count;
+    let mut new = new_count;
+    let mut p = from;
+    while (p < n && (old > 0 || new > 0)) {
+        let c = s[p];
+        // an empty line is an empty context line that lost its space
+        if (c == ' ' || c == '\n') {
+            if (old <= 0 || new <= 0) { return p; }
+            old = old - 1;
+            new = new - 1;
+        }
+        else if (c == '+') {
+            if (new <= 0) { return p; }
+            new = new - 1;
+        }
+        else if (c == '-') {
+            if (old <= 0) { return p; }
+            old = old - 1;
+        }
+        else if (c != '\\') { return p; }
+        while (p < n && s[p] != '\n') { p = p + 1; }
+        p = p + 1;
+    }
+    if (p > n) { return n; }
+    return p;
+}
+
+// The files of a diff, and the hunks they point into.
+fn diff_parse(diff: str) -> (list DiffPart, list DiffHunk) {
+    let mut parts = list DiffPart;
+    let mut hunks = list DiffHunk;
+    let mut h = diff_head_empty();
+    let n = len(diff);
+    let mut i = 0;
+    while (i < n) {
+        let c = diff[i];
+        let e = outline_line_end(diff, i);
+        let next = e + 1;
+        // git ends every line: one that doesn't end was cut off, and what
+        // it says may be half a name
+        let whole = e < n;
+        if (c == 'd' && outline_at(diff, i, "diff --git ")) {
+            if (h.open) { push(parts, diff_part(h, len(hunks))); }
+            h = diff_head_empty();
+            h.open = true;
+            h.names = substr(diff, i + 11, e);
+            h.names_cut = !whole;
+            h.first_hunk = len(hunks);
+        }
+        else if (h.open && h.binary && h.names != "") { }
+        else if (c == '@' && outline_at(diff, i, "@@ -")) {
+            let (old, new, start) = diff_hunk_counts(diff, i, e);
+            if (h.open && old >= 0 && whole) {
+                let end = diff_hunk_end(diff, next, old, new);
+                push(hunks, DiffHunk { from: next, to: end, new_start: start });
+                i = end;
+                continue;
+            }
+        }
+        else if (c == '-' && whole && outline_at(diff, i, "--- ")) {
+            // without a "diff --git" line of its own, this one starts a file
+            if ((!h.open || len(hunks) > h.first_hunk) && outline_at(diff, next, "+++ ")) {
+                if (h.open) { push(parts, diff_part(h, len(hunks))); }
+                h = diff_head_empty();
+                h.open = true;
+                h.first_hunk = len(hunks);
+            }
+            if (h.open && len(hunks) == h.first_hunk) {
+                let p = diff_line_path(diff, i + 4, e);
+                if (p == "/dev/null") { h.is_new = true; } else { h.minus = diff_bare(p); }
+            }
+        }
+        else if (h.open && whole && len(hunks) == h.first_hunk) {
+            if (c == '+' && outline_at(diff, i, "+++ ")) {
+                let p = diff_line_path(diff, i + 4, e);
+                if (p == "/dev/null") { h.is_deleted = true; } else { h.plus = diff_bare(p); }
+            }
+            else if (c == 'r' && outline_at(diff, i, "rename from ")) { h.from = diff_line_path(diff, i + 12, e); }
+            else if (c == 'r' && outline_at(diff, i, "rename to ")) { h.to = diff_line_path(diff, i + 10, e); }
+            else if (c == 'c' && outline_at(diff, i, "copy from ")) { h.from = diff_line_path(diff, i + 10, e); h.is_copy = true; }
+            else if (c == 'c' && outline_at(diff, i, "copy to ")) { h.to = diff_line_path(diff, i + 8, e); h.is_copy = true; }
+            else if (c == 'n' && outline_at(diff, i, "new file mode ")) { h.is_new = true; h.mode = substr(diff, i + 14, e); }
+            else if (c == 'n' && outline_at(diff, i, "new mode ")) { h.mode = substr(diff, i + 9, e); }
+            else if (c == 'd' && outline_at(diff, i, "deleted file mode ")) { h.is_deleted = true; }
+            else if (c == 'i' && h.mode == "" && outline_at(diff, i, "index ")) {
+                // "index 1234567..89abcde 100644"
+                let mut k = e;
+                while (k > i + 6 && diff[k - 1] != ' ') { k = k - 1; }
+                if (k > i + 6) { h.mode = substr(diff, k, e); }
+            }
+            else if (c == 'G' && outline_at(diff, i, "GIT binary patch")) { h.binary = true; }
+            else if (c == 'B' && outline_at(diff, i, "Binary files ")) { h.binary = true; }
+        }
+        i = next;
+    }
+    if (h.open) { push(parts, diff_part(h, len(hunks))); }
+    return parts, hunks;
+}
+
+// Every path the diff touches, once, in the order they come up. A rename
+// touches both its names; a copy leaves the file it came from alone.
+fn diff_paths(diff: str) -> list str {
+    let (parts, _) = diff_parse(diff);
+    let mut seen = map str int;
+    let mut out = list str;
+    for (i in 0..len(parts)) {
+        let old = parts[i].old_path;
+        let new = parts[i].new_path;
+        if (old != "" && !parts[i].is_copy && !has(seen, old)) { seen[old] = 1; push(out, old); }
+        if (new != "" && !has(seen, new)) { seen[new] = 1; push(out, new); }
+    }
+    return out;
+}
+
+// ---- finding definitions ----
+
+fn lang_none() -> int { return 0; }
+fn lang_python() -> int { return 1; }
+fn lang_js() -> int { return 2; }
+fn lang_rust() -> int { return 3; }
+fn lang_go() -> int { return 4; }
+fn lang_swift() -> int { return 5; }
+fn lang_simple() -> int { return 6; }
+fn lang_zig() -> int { return 7; }
+
+fn outline_lang(path: str) -> int {
+    let mut dot = len(path) - 1;
+    while (dot >= 0 && path[dot] != '.' && path[dot] != '/') { dot = dot - 1; }
+    if (dot < 0 || path[dot] == '/') { return lang_none(); }
+    let e = substr(path, dot + 1, len(path));
+    if (e == "py" || e == "pyi") { return lang_python(); }
+    if (e == "js" || e == "jsx" || e == "mjs" || e == "cjs") { return lang_js(); }
+    if (e == "ts" || e == "tsx" || e == "mts" || e == "cts") { return lang_js(); }
+    if (e == "rs") { return lang_rust(); }
+    if (e == "go") { return lang_go(); }
+    if (e == "swift") { return lang_swift(); }
+    if (e == "simp") { return lang_simple(); }
+    if (e == "zig") { return lang_zig(); }
+    return lang_none();
+}
+
+// The kinds of definition. Functions come in one, types in several, so that
+// a struct that became a class is a change and not a rename.
+fn def_none() -> int { return 0; }
+fn def_fn() -> int { return 1; }
+fn def_class() -> int { return 2; }
+fn def_struct() -> int { return 3; }
+fn def_enum() -> int { return 4; }
+fn def_interface() -> int { return 5; }
+fn def_type() -> int { return 6; }
+
+// A definition's first line: from..to without its indentation, and where its
+// name is. recv is the receiver's type of a Go method.
+struct OutlineDef {
+    word: int,
+    added: bool,
+    part: int,
+    hunk: int,
+    from: int,
+    to: int,
+    name_from: int,
+    name_to: int,
+    recv: str,
+}
+
+fn outline_ident(c: int) -> bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 128;
+}
+
+fn outline_ident_end(s: str, i: int, to: int) -> int {
+    let mut j = i;
+    while (j < to && outline_ident(s[j])) { j = j + 1; }
+    return j;
+}
+
+fn outline_skip_ws(s: str, i: int, to: int) -> int {
+    let mut j = i;
+    while (j < to && (s[j] == ' ' || s[j] == '\t')) { j = j + 1; }
+    return j;
+}
+
+fn outline_word(s: str, i: int, j: int, word: str) -> bool {
+    let m = len(word);
+    if (j - i != m) { return false; }
+    for (k in 0..m) { if (s[i + k] != word[k]) { return false; } }
+    return true;
+}
+
+// Position after the bracket that closes the one at i, or `to` when it stays
+// open. Text in double quotes doesn't count, nor the > of -> and =>.
+fn outline_close(s: str, i: int, to: int) -> (int, bool) {
+    let open = s[i];
+    let mut shut = ')';
+    if (open == '[') { shut = ']'; }
+    if (open == '<') { shut = '>'; }
+    let mut depth = 0;
+    let mut p = i;
+    while (p < to) {
+        let c = s[p];
+        if (c == '"') {
+            p = p + 1;
+            while (p < to && s[p] != '"') {
+                if (s[p] == '\\') { p = p + 1; }
+                p = p + 1;
+            }
+        }
+        else if (c == open) { depth = depth + 1; }
+        else if (c == shut && !(c == '>' && (s[p - 1] == '-' || s[p - 1] == '='))) {
+            depth = depth - 1;
+            if (depth == 0) { return p + 1, true; }
+        }
+        p = p + 1;
+    }
+    return to, false;
+}
+
+// True when what follows a type's name fits a definition: the end of the
+// line, one of `marks`, a comment, or a word that goes on with it. Prose
+// ("class of its own") doesn't.
+fn outline_type_goes_on(s: str, name_to: int, to: int, marks: str) -> bool {
+    let p = outline_skip_ws(s, name_to, to);
+    if (p >= to) { return true; }
+    for (k in 0..len(marks)) { if (s[p] == marks[k]) { return true; } }
+    if (outline_at(s, p, "//")) { return true; }
+    let q = outline_ident_end(s, p, to);
+    return outline_word(s, p, q, "extends") || outline_word(s, p, q, "implements") || outline_word(s, p, q, "where");
+}
+
+fn outline_modifier(s: str, i: int, j: int, lang: int) -> bool {
+    if (lang == lang_python()) { return outline_word(s, i, j, "async"); }
+    if (lang == lang_js()) {
+        return outline_word(s, i, j, "export") || outline_word(s, i, j, "default") || outline_word(s, i, j, "async") ||
+               outline_word(s, i, j, "declare") || outline_word(s, i, j, "abstract");
+    }
+    if (lang == lang_rust()) {
+        return outline_word(s, i, j, "pub") || outline_word(s, i, j, "async") || outline_word(s, i, j, "const") ||
+               outline_word(s, i, j, "unsafe") || outline_word(s, i, j, "extern") || outline_word(s, i, j, "default");
+    }
+    if (lang == lang_swift()) {
+        return outline_word(s, i, j, "public") || outline_word(s, i, j, "private") || outline_word(s, i, j, "fileprivate") ||
+               outline_word(s, i, j, "internal") || outline_word(s, i, j, "open") || outline_word(s, i, j, "package") ||
+               outline_word(s, i, j, "static") || outline_word(s, i, j, "final") || outline_word(s, i, j, "override") ||
+               outline_word(s, i, j, "mutating") || outline_word(s, i, j, "nonmutating") || outline_word(s, i, j, "indirect") ||
+               outline_word(s, i, j, "nonisolated") || outline_word(s, i, j, "prefix") || outline_word(s, i, j, "postfix") ||
+               outline_word(s, i, j, "infix");
+    }
+    if (lang == lang_simple()) { return outline_word(s, i, j, "extern"); }
+    if (lang == lang_zig()) {
+        return outline_word(s, i, j, "pub") || outline_word(s, i, j, "export") || outline_word(s, i, j, "extern") ||
+               outline_word(s, i, j, "inline") || outline_word(s, i, j, "noinline");
+    }
+    return false;
+}
+
+fn outline_def_word(s: str, i: int, j: int, lang: int) -> int {
+    if (lang == lang_python()) {
+        if (outline_word(s, i, j, "def")) { return def_fn(); }
+        if (outline_word(s, i, j, "class")) { return def_class(); }
+        return def_none();
+    }
+    if (lang == lang_js()) {
+        if (outline_word(s, i, j, "function")) { return def_fn(); }
+        if (outline_word(s, i, j, "class")) { return def_class(); }
+        if (outline_word(s, i, j, "interface")) { return def_interface(); }
+        if (outline_word(s, i, j, "type")) { return def_type(); }
+        return def_none();
+    }
+    if (lang == lang_go()) {
+        if (outline_word(s, i, j, "func")) { return def_fn(); }
+        if (outline_word(s, i, j, "type")) { return def_type(); }
+        return def_none();
+    }
+    if (lang == lang_swift()) {
+        if (outline_word(s, i, j, "func")) { return def_fn(); }
+        if (outline_word(s, i, j, "class")) { return def_class(); }
+        if (outline_word(s, i, j, "struct")) { return def_struct(); }
+        if (outline_word(s, i, j, "enum")) { return def_enum(); }
+        if (outline_word(s, i, j, "protocol")) { return def_interface(); }
+        return def_none();
+    }
+    // Rust, Simple and Zig
+    if (outline_word(s, i, j, "fn")) { return def_fn(); }
+    if (lang == lang_zig()) { return def_none(); }
+    if (outline_word(s, i, j, "struct")) { return def_struct(); }
+    if (lang == lang_simple()) { return def_none(); }
+    if (outline_word(s, i, j, "enum")) { return def_enum(); }
+    if (outline_word(s, i, j, "trait")) { return def_interface(); }
+    if (outline_word(s, i, j, "type")) { return def_type(); }
+    return def_none();
+}
+
+// The rest of `const NAME = ...`, from after the const: a function for
+// JavaScript, a struct, enum or union for Zig.
+fn outline_const(s: str, i: int, to: int, lang: int) -> (int, int, int) {
+    let a = outline_skip_ws(s, i, to);
+    let b = outline_ident_end(s, a, to);
+    if (b == a) { return def_none(), 0, 0; }
+    // the first = that isn't part of => or ==, past a type annotation
+    let mut p = b;
+    while (p < to && !(s[p] == '=' && s[p - 1] != '=' && (p + 1 >= to || (s[p + 1] != '>' && s[p + 1] != '=')))) { p = p + 1; }
+    if (p >= to) { return def_none(), 0, 0; }
+    p = outline_skip_ws(s, p + 1, to);
+    let mut q = outline_ident_end(s, p, to);
+    if (lang == lang_zig()) {
+        if (outline_word(s, p, q, "packed") || outline_word(s, p, q, "extern")) {
+            p = outline_skip_ws(s, q, to);
+            q = outline_ident_end(s, p, to);
+        }
+        if (outline_word(s, p, q, "struct")) { return def_struct(), a, b; }
+        if (outline_word(s, p, q, "enum") || outline_word(s, p, q, "union")) { return def_enum(), a, b; }
+        return def_none(), 0, 0;
+    }
+    if (outline_word(s, p, q, "async")) {
+        p = outline_skip_ws(s, q, to);
+        q = outline_ident_end(s, p, to);
+    }
+    if (outline_word(s, p, q, "function")) { return def_fn(), a, b; }
+    if (q > p) {
+        // x => ...
+        if (outline_at(s, outline_skip_ws(s, q, to), "=>")) { return def_fn(), a, b; }
+        return def_none(), 0, 0;
+    }
+    if (p < to && s[p] == '<') {
+        let (after, _) = outline_close(s, p, to);
+        p = outline_skip_ws(s, after, to);
+    }
+    if (p >= to || s[p] != '(') { return def_none(), 0, 0; }
+    // (a, b) => and (a, b): T =>, or parameters that go on below; not (a + b) * 2
+    let (after, closed) = outline_close(s, p, to);
+    let r = outline_skip_ws(s, after, to);
+    if (!closed || r >= to || s[r] == ':' || outline_at(s, r, "=>")) { return def_fn(), a, b; }
+    return def_none(), 0, 0;
+}
+
+// What the line from..to defines (def_none for nothing), and where its name is.
+fn outline_def(s: str, from: int, to: int, lang: int) -> (int, int, int) {
+    let mut i = from;
+    let mut exported = false;
+    let mut words = 0;
+    while (i < to && words < 12) {
+        words = words + 1;
+        let j = outline_ident_end(s, i, to);
+        if (j == i) {
+            // @objc and @available(...) come before a Swift definition
+            if (s[i] != '@' || lang != lang_swift()) { return def_none(), 0, 0; }
+            let mut k = outline_ident_end(s, i + 1, to);
+            if (k < to && s[k] == '(') {
+                let (after, _) = outline_close(s, k, to);
+                k = after;
+            }
+            i = outline_skip_ws(s, k, to);
+            continue;
+        }
+        let word = outline_def_word(s, i, j, lang);
+        if (word == def_none()) {
+            if ((lang == lang_js() && exported) || lang == lang_zig()) {
+                if (outline_word(s, i, j, "const")) {
+                    let (found, a, b) = outline_const(s, j, to, lang);
+                    return found, a, b;
+                }
+            }
+            if (!outline_modifier(s, i, j, lang)) { return def_none(), 0, 0; }
+            if (outline_word(s, i, j, "export")) { exported = true; }
+            i = outline_skip_ws(s, j, to);
+            // pub(crate), extern("macos"), extern "C"
+            if (i < to && s[i] == '(') {
+                let (after, _) = outline_close(s, i, to);
+                i = outline_skip_ws(s, after, to);
+            }
+            else if (i < to && s[i] == '"') {
+                i = i + 1;
+                while (i < to && s[i] != '"') { i = i + 1; }
+                i = outline_skip_ws(s, i + 1, to);
+            }
+            continue;
+        }
+        let mut a = outline_skip_ws(s, j, to);
+        if (word == def_fn()) {
+            if (lang == lang_js() && a < to && s[a] == '*') { a = outline_skip_ws(s, a + 1, to); }
+            else if (lang == lang_go() && a < to && s[a] == '(') {
+                let (after, _) = outline_close(s, a, to);
+                a = outline_skip_ws(s, after, to);
+            }
+            else if (a == j) { return def_none(), 0, 0; }
+        }
+        else if (a == j) { return def_none(), 0, 0; }
+        let mut b = outline_ident_end(s, a, to);
+        if (b == a && lang == lang_swift() && word == def_fn()) {
+            // static func == (a: T, b: T)
+            while (b < to && s[b] != ' ' && s[b] != '(' && s[b] != '<') { b = b + 1; }
+            if (b == a && b < to && s[b] == '<') { while (b < to && s[b] != ' ' && s[b] != '(') { b = b + 1; } }
+        }
+        if (b == a || (s[a] >= '0' && s[a] <= '9')) { return def_none(), 0, 0; }
+        if (word == def_fn()) {
+            let p = outline_skip_ws(s, b, to);
+            if (p < to && (s[p] == '(' || s[p] == '<' || s[p] == '[')) { return word, a, b; }
+            return def_none(), 0, 0;
+        }
+        if (lang == lang_swift() && word == def_class() && outline_word(s, a, b, "func")) {
+            i = a;
+            continue;
+        }
+        if (outline_word(s, a, b, "extends") || outline_word(s, a, b, "implements")) { return def_none(), 0, 0; }
+        let mut fits = false;
+        if (lang == lang_python()) {
+            let p = outline_skip_ws(s, b, to);
+            fits = p < to && (s[p] == ':' || s[p] == '(' || s[p] == '[');
+        }
+        else if (lang == lang_go()) { fits = outline_skip_ws(s, b, to) < to; }
+        else if (lang == lang_js() && word == def_type()) {
+            let p = outline_skip_ws(s, b, to);
+            fits = p < to && (s[p] == '=' || s[p] == '<');
+        }
+        else if (lang == lang_js()) { fits = outline_type_goes_on(s, b, to, "{<"); }
+        else if (lang == lang_rust()) { fits = outline_type_goes_on(s, b, to, "{<(;:="); }
+        else { fits = outline_type_goes_on(s, b, to, "{<:"); }
+        if (fits) { return word, a, b; }
+        return def_none(), 0, 0;
+    }
+    return def_none(), 0, 0;
+}
+
+// The receiver's type in `func (s *Server) Start(`, "Server"; "" for others.
+fn outline_receiver(s: str, from: int, name_from: int) -> str {
+    let mut i = from;
+    while (i < name_from && s[i] != '(') { i = i + 1; }
+    if (i >= name_from) { return ""; }
+    let mut first = i + 1;
+    let mut end = first;
+    while (end < name_from && s[end] != ')' && s[end] != '[') { end = end + 1; }
+    for (k in first..end) { if (s[k] == ' ' || s[k] == '*' || s[k] == '\t') { first = k + 1; } }
+    return substr(s, first, end);
+}
+
+// The definitions on the diff's added and removed lines, in order.
+fn outline_defs(diff: str, parts: list DiffPart, hunks: list DiffHunk) -> list OutlineDef {
+    let mut defs = list OutlineDef;
+    for (f in 0..len(parts)) {
+        let old_lang = outline_lang(parts[f].old_path);
+        let new_lang = outline_lang(parts[f].new_path);
+        if (old_lang == lang_none() && new_lang == lang_none()) { continue; }
+        for (h in parts[f].first_hunk..parts[f].end_hunk) {
+            let end = hunks[h].to;
+            let mut p = hunks[h].from;
+            while (p < end) {
+                let sign = diff[p];
+                let mut e = p;
+                while (e < end && diff[e] != '\n') { e = e + 1; }
+                if (sign == '+' || sign == '-') {
+                    let mut lang = new_lang;
+                    if (sign == '-') { lang = old_lang; }
+                    let from = outline_skip_ws(diff, p + 1, e);
+                    if (from < e && lang != lang_none()) {
+                        let (word, a, b) = outline_def(diff, from, e, lang);
+                        if (word != def_none()) {
+                            let mut to = e;
+                            while (to > b && str_is_ascii_ws(diff[to - 1])) { to = to - 1; }
+                            let mut recv = "";
+                            if (lang == lang_go() && word == def_fn()) { recv = outline_receiver(diff, from, a); }
+                            push(defs, OutlineDef {
+                                word: word, added: sign == '+', part: f, hunk: h,
+                                from: from, to: to, name_from: a, name_to: b, recv: recv
+                            });
+                        }
+                    }
+                }
+                p = e + 1;
+            }
+        }
+    }
+    return defs;
+}
+
+// ---- pairing what was removed with what was added ----
+
+// What two definitions must share to be paired in this pass. First come lines
+// that only moved, within the file and then anywhere; then the same name with
+// another first line, in the hunk and then in the file.
+fn outline_key(diff: str, d: OutlineDef, pass: int) -> str {
+    if (pass == 0) { return str(d.part) + ":" + substr(diff, d.from, d.to); }
+    if (pass == 1) { return substr(diff, d.from, d.to); }
+    let mut family = "t ";
+    if (d.word == def_fn()) { family = "f "; }
+    let name = substr(diff, d.name_from, d.name_to);
+    if (pass == 2) { return str(d.hunk) + family + d.recv + " " + name; }
+    if (pass == 3) { return str(d.part) + family + d.recv + " " + name; }
+    return str(d.hunk) + family + name;
+}
+
+// Pairs each added definition that has no mate yet with the first removed
+// one that has the same key.
+fn outline_pair(diff: str, defs: list OutlineDef, mates_in: list int, pass: int) -> list int {
+    let mut mates = mates_in;
+    let mut first = map str int;
+    let mut later = list int;
+    for (i in 0..len(defs)) { push(later, -1); }
+    let mut i = len(defs) - 1;
+    while (i >= 0) {
+        if (!defs[i].added && mates[i] < 0) {
+            let key = outline_key(diff, defs[i], pass);
+            if (has(first, key)) { later[i] = first[key]; }
+            first[key] = i;
+        }
+        i = i - 1;
+    }
+    if (len(first) == 0) { return mates; }
+    for (k in 0..len(defs)) {
+        if (!defs[k].added || mates[k] >= 0) { continue; }
+        let key = outline_key(diff, defs[k], pass);
+        if (!has(first, key)) { continue; }
+        let r = first[key];
+        if (r < 0) { continue; }
+        mates[k] = r;
+        mates[r] = k;
+        first[key] = later[r];
+    }
+    return mates;
+}
+
+// Where a definition's parameters are, inside the brackets, from..to; closed
+// is false when they go on in the lines below.
+fn outline_params(diff: str, d: OutlineDef) -> (int, int, bool) {
+    let mut p = outline_skip_ws(diff, d.name_to, d.to);
+    if (p < d.to && (diff[p] == '<' || diff[p] == '[')) {
+        let (after, _) = outline_close(diff, p, d.to);
+        p = outline_skip_ws(diff, after, d.to);
+    }
+    if (p >= d.to || diff[p] != '(') { return p, p, true; }
+    let (after, closed) = outline_close(diff, p, d.to);
+    if (closed) { return p + 1, after - 1, true; }
+    return p + 1, after, false;
+}
+
+// The parameters' names (at most 32, from at most 2000 bytes): the word
+// before the colon, or the first one that isn't "mut".
+fn outline_param_names(diff: str, d: OutlineDef) -> list str {
+    let mut names = list str;
+    let (from, end, _) = outline_params(diff, d);
+    let mut to = end;
+    if (to > from + 2000) { to = from + 2000; }
+    let mut depth = 0;
+    let mut name = "";
+    let mut typed = false;
+    let mut i = from;
+    while (i <= to && len(names) < 32) {
+        if (i == to || (diff[i] == ',' && depth == 0)) {
+            if (name != "") { push(names, name); }
+            name = "";
+            typed = false;
+            i = i + 1;
+            continue;
+        }
+        let c = diff[i];
+        if (c == '(' || c == '[' || c == '{' || c == '<') { depth = depth + 1; }
+        if ((c == ')' || c == ']' || c == '}' || c == '>') && depth > 0) { depth = depth - 1; }
+        if (depth == 0 && c == '=') { typed = true; }
+        if (depth == 0 && c == ':' && !typed) {
+            // Swift's `to name: T`: the last word before the colon
+            typed = true;
+            let mut b = i;
+            while (b > from && diff[b - 1] == ' ') { b = b - 1; }
+            let mut a = b;
+            while (a > from && outline_ident(diff[a - 1])) { a = a - 1; }
+            if (b > a) { name = substr(diff, a, b); }
+        }
+        if (outline_ident(c)) {
+            let j = outline_ident_end(diff, i, to);
+            if (!typed && depth == 0 && (name == "" || name == "mut")) { name = substr(diff, i, j); }
+            i = j;
+            continue;
+        }
+        i = i + 1;
+    }
+    return names;
+}
+
+// Similar parameters: none on both sides, or at least half of them shared.
+fn outline_similar(a: list str, b: list str) -> bool {
+    let mut most = len(a);
+    if (len(b) > most) { most = len(b); }
+    if (most == 0) { return true; }
+    let mut shared = 0;
+    for (i in 0..len(a)) {
+        for (j in 0..len(b)) { if (a[i] == b[j]) { shared = shared + 1; break; } }
+    }
+    return shared * 2 >= most;
+}
+
+// Finds the renames in one hunk, between the definitions without a mate: a
+// removed and an added one of the same kind with similar parameters, when
+// neither could be paired with another. Marks them in `mates`.
+fn outline_renames(diff: str, defs: list OutlineDef, mates_in: list int) -> list int {
+    let mut mates = mates_in;
+    let mut start = 0;
+    while (start < len(defs)) {
+        let mut gone = list int;
+        let mut came = list int;
+        let mut end = start;
+        while (end < len(defs) && defs[end].hunk == defs[start].hunk) {
+            if (mates[end] < 0) {
+                if (defs[end].added) { push(came, end); } else { push(gone, end); }
+            }
+            end = end + 1;
+        }
+        start = end;
+        // a hunk that swaps many definitions is a rewrite, not renames
+        if (len(gone) == 0 || len(came) == 0 || len(gone) > 8 || len(came) > 8) { continue; }
+        let mut fits = list int; // for each removed one: its only match, -1 none, -2 several
+        let mut taken = list int;
+        for (c in 0..len(came)) { push(taken, 0); }
+        for (g in 0..len(gone)) {
+            let r = defs[gone[g]];
+            let params = outline_param_names(diff, r);
+            let mut match = -1;
+            for (c in 0..len(came)) {
+                let a = defs[came[c]];
+                if (a.word != r.word || a.recv != r.recv) { continue; }
+                if (!outline_similar(params, outline_param_names(diff, a))) { continue; }
+                taken[c] = taken[c] + 1;
+                if (match == -1) { match = c; } else { match = -2; }
+            }
+            push(fits, match);
+        }
+        for (g in 0..len(gone)) {
+            let c = fits[g];
+            if (c < 0) { continue; }
+            if (taken[c] != 1) { continue; }
+            mates[gone[g]] = came[c];
+            mates[came[c]] = gone[g];
+        }
+    }
+    return mates;
+}
+
+// The definitions, and each one's mate on the other side (-1 without one).
+fn outline_mates(diff: str, defs: list OutlineDef) -> list int {
+    let mut mates = list int;
+    let mut added = 0;
+    for (i in 0..len(defs)) {
+        push(mates, -1);
+        if (defs[i].added) { added = added + 1; }
+    }
+    if (added == 0 || added == len(defs)) { return mates; }
+    for (pass in 0..5) { mates = outline_pair(diff, defs, mates, pass); }
+    return outline_renames(diff, defs, mates);
+}
+
+// What became of definition i: "" for one that only moved, and for the
+// removed half of a pair, which its added half speaks for.
+fn outline_kind(diff: str, defs: list OutlineDef, mates: list int, i: int) -> str {
+    let d = defs[i];
+    if (mates[i] < 0) {
+        if (d.added) { return "added"; }
+        return "removed";
+    }
+    if (!d.added) { return ""; }
+    let old = defs[mates[i]];
+    if (substr(diff, d.name_from, d.name_to) != substr(diff, old.name_from, old.name_to)) { return "renamed"; }
+    if (substr(diff, d.from, d.to) != substr(diff, old.from, old.to)) { return "changed"; }
+    return "";
+}
+
+fn name_changes(diff: str) -> list NameChange {
+    let mut out = list NameChange;
+    let (parts, hunks) = diff_parse(diff);
+    let defs = outline_defs(diff, parts, hunks);
+    let mates = outline_mates(diff, defs);
+    for (i in 0..len(defs)) {
+        let kind = outline_kind(diff, defs, mates, i);
+        if (kind == "") { continue; }
+        let d = defs[i];
+        let mut path = parts[d.part].new_path;
+        if (path == "") { path = parts[d.part].old_path; }
+        let mut was = "";
+        if (kind == "renamed") { was = substr(diff, defs[mates[i]].name_from, defs[mates[i]].name_to); }
+        if (kind == "changed") { was = substr(diff, defs[mates[i]].from, defs[mates[i]].to); }
+        push(out, NameChange { kind: kind, name: substr(diff, d.name_from, d.name_to), path: path, was: was });
+    }
+    return out;
+}
+
+// ---- one line of text ----
+
+// How many bytes the UTF-8 character at i takes; 0 when it isn't a whole one.
+fn outline_utf8_len(s: str, i: int) -> int {
+    let c = s[i];
+    let mut n = 0;
+    if (c < 128) { return 1; }
+    if (c >= 194 && c <= 223) { n = 2; }
+    else if (c >= 224 && c <= 239) { n = 3; }
+    else if (c >= 240 && c <= 244) { n = 4; }
+    else { return 0; }
+    if (i + n > len(s)) { return 0; }
+    for (k in 1..n) { if (s[i + k] < 128 || s[i + k] > 191) { return 0; } }
+    // too long a form, half of a surrogate pair, past the last character
+    if (c == 224 && s[i + 1] < 160) { return 0; }
+    if (c == 237 && s[i + 1] > 159) { return 0; }
+    if (c == 240 && s[i + 1] < 144) { return 0; }
+    if (c == 244 && s[i + 1] > 143) { return 0; }
+    return n;
+}
+
+// Text fit for one line: control characters are dropped, with the ones that
+// turn the writing direction or break a line, and bytes that aren't UTF-8. A
+// tab becomes a space, a run of spaces one, and none are left at the ends.
+fn outline_clean(s: str) -> str {
+    let n = len(s);
+    let mut chunks = list str;
+    let mut run = 0;           // where the text not yet in chunks starts
+    let mut spaced = true;     // what was kept so far ends in a space
+    let mut i = 0;
+    while (i < n) {
+        let c = s[i];
+        let size = outline_utf8_len(s, i);
+        let mut keep = size > 0 && c >= 32 && c != 127;
+        if (c == ' ' && spaced) { keep = false; }
+        if (c == 194 && size == 2 && s[i + 1] < 160) { keep = false; }
+        if (c == 226 && size == 3) {
+            if (s[i + 1] == 128 && (s[i + 2] == 142 || s[i + 2] == 143 || (s[i + 2] >= 168 && s[i + 2] <= 174))) { keep = false; }
+            if (s[i + 1] == 129 && s[i + 2] >= 166 && s[i + 2] <= 169) { keep = false; }
+        }
+        let mut step = size;
+        if (step == 0) { step = 1; }
+        if (keep) { spaced = c == ' '; }
+        else {
+            if (i > run) { push(chunks, substr(s, run, i)); }
+            if (c == '\t' && !spaced) { push(chunks, " "); spaced = true; }
+            run = i + step;
+        }
+        i = i + step;
+    }
+    if (n > run) { push(chunks, substr(s, run, n)); }
+    return str_trim_right(str_join_chunks(chunks));
+}
+
+// Clean text of at most `max` bytes, "..." included when it was longer; "?"
+// when nothing is left of it.
+fn outline_short(s: str, max: int) -> str {
+    let mut piece = s;
+    // no need to clean megabytes to show a line of them
+    if (len(piece) > max * 4 + 16) { piece = substr(piece, 0, max * 4 + 16); }
+    let text = outline_clean(piece);
+    if (text == "") { return "?"; }
+    if (len(text) <= max && len(piece) == len(s)) { return text; }
+    let mut end = max - 3;
+    if (end > len(text)) { end = len(text); }
+    while (end > 0 && end < len(text) && text[end] >= 128 && text[end] < 192) { end = end - 1; }
+    return substr(text, 0, end) + "...";
+}
+
+// Joins as many pieces as fit in max bytes, with "; and N more" for the rest.
+// Each piece brings the separator it needs. When not even the first one fits
+// it says how many there are ("12 risks"), or nothing if that doesn't either.
+fn outline_fit(pieces: list str, max: int, what: str) -> str {
+    let total = len(pieces);
+    if (total == 0) { return ""; }
+    let mut size = 0;
+    let mut best = 0;
+    for (i in 0..total) {
+        size = size + len(pieces[i]);
+        if (size > max) { break; }
+        let left = total - i - 1;
+        if (left == 0 || size + len("; and  more") + len(str(left)) <= max) { best = i + 1; }
+    }
+    if (best == 0) {
+        let count = str(total) + " " + what;
+        if (len(count) <= max) { return count; }
+        return "";
+    }
+    let mut shown = list str;
+    for (i in 0..best) { push(shown, pieces[i]); }
+    if (best < total) { push(shown, "; and " + str(total - best) + " more"); }
+    return str_join_chunks(shown);
+}
+
+// name(params) as it is on the definition's first line.
+fn outline_signature(diff: str, d: OutlineDef) -> str {
+    let (from, to, closed) = outline_params(diff, d);
+    if (from == to && diff[from - 1] != '(') { return outline_short(substr(diff, d.name_from, d.name_to), 60); }
+    if (!closed) { return outline_short(substr(diff, d.name_from, d.name_to), 60) + "(...)"; }
+    return outline_short(substr(diff, d.name_from, to + 1), 100);
+}
+
+// The whole first line without the bracket or colon that opens the body.
+fn outline_first_line(diff: str, d: OutlineDef) -> str {
+    let mut to = d.to;
+    while (to > d.name_to && (diff[to - 1] == '{' || diff[to - 1] == ':' || diff[to - 1] == ' ')) { to = to - 1; }
+    return outline_short(substr(diff, d.from, to), 100);
+}
+
+// "a(x) -> a(x, y)"; the whole first lines when it's something else on them
+// that changed, and only the name when they still look the same.
+fn outline_changed(diff: str, old: OutlineDef, new: OutlineDef) -> str {
+    let mut a = outline_signature(diff, old);
+    let mut b = outline_signature(diff, new);
+    if (a == b) {
+        a = outline_first_line(diff, old);
+        b = outline_first_line(diff, new);
+    }
+    if (a == b) { return outline_short(substr(diff, new.name_from, new.name_to), 60); }
+    if (str_contains(a, "->") || str_contains(b, "->")) { return a + " to " + b; }
+    return a + " -> " + b;
+}
+
+fn names_line(diff: str, max: int) -> str {
+    let (parts, hunks) = diff_parse(diff);
+    let defs = outline_defs(diff, parts, hunks);
+    let mates = outline_mates(diff, defs);
+    let mut kinds = list str;
+    for (i in 0..len(defs)) { push(kinds, outline_kind(diff, defs, mates, i)); }
+    let mut order = list str;
+    push(order, "renamed"); push(order, "changed"); push(order, "removed"); push(order, "added");
+    let mut pieces = list str;
+    for (k in 0..len(order)) {
+        let mut seen = map str int;
+        for (i in 0..len(defs)) {
+            if (kinds[i] != order[k]) { continue; }
+            let d = defs[i];
+            let mut text = "";
+            if (order[k] == "changed") { text = outline_changed(diff, defs[mates[i]], d); }
+            else {
+                text = outline_short(substr(diff, d.name_from, d.name_to), 60);
+                if (order[k] == "renamed") {
+                    let old = defs[mates[i]];
+                    text = outline_short(substr(diff, old.name_from, old.name_to), 60) + " to " + text;
+                }
+            }
+            if (has(seen, text)) { continue; }
+            seen[text] = 1;
+            if (len(seen) > 1) { push(pieces, ", " + text); }
+            else if (len(pieces) > 0) { push(pieces, "; " + order[k] + " " + text); }
+            else { push(pieces, order[k] + " " + text); }
+        }
+    }
+    return outline_fit(pieces, max, "name changes");
+}
