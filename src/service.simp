@@ -240,7 +240,7 @@ fn login_check_start(db: Db, dir: str, lc_in: LoginCheck) -> LoginCheck {
     lc.last = w.name;
     let (p, pe) = program_for(w.kind, w.sandbox);
     if (pe != ok) { slog(dir, "login check on " + w.name + ": " + pe.msg); return lc; }
-    let (j, je) = job_start_env(w.sandbox, w.port_lo, p.reads, program_env(p, w.name, w.sandbox, w.port_lo), login_status_cmd(w.kind, p), 30000);
+    let (j, je) = job_start_program(w.sandbox, w.port_lo, p.reads, program_env(p, w.name, w.sandbox, w.port_lo), login_status_cmd(w.kind, p), 30000);
     if (je != ok) { slog(dir, "login check on " + w.name + ": " + je.msg); return lc; }
     lc.worker = w.name;
     lc.kind = w.kind;
@@ -469,7 +469,7 @@ fn cmd_serve(args: list str) -> int {
 fn pass_env() -> list str {
     let mut e = list str;
     let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS",
-        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS", "AGENTNET_QUIET_MS", "AGENTNET_PIECE_MS", "AGENTNET_WARM_MS"];
+        "AGENTNET_STALL_MS", "AGENTNET_RUN_MS", "AGENTNET_QUIET_MS", "AGENTNET_PIECE_MS", "AGENTNET_WARM_MS", "AGENTNET_HOME_PROGRAMS"];
     for (i in 0..len(names)) {
         let (v, has) = env(names[i]);
         if (names[i] == "AGENTNET_HOME" && has) {

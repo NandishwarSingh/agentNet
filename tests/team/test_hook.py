@@ -152,6 +152,30 @@ class HookTest(unittest.TestCase):
         self.assertIn("return 5", self.get(self.repo, "lib/util.py"))
         self.assertEqual(self.lines("out/base"), [tip])
 
+    def test_the_login_is_not_for_tools_to_read(self):
+        home = os.path.join(self.root, "home")
+        self.put(home, ".commandcode/auth.json", "SECRET")
+        self.put(home, ".claude/.credentials.json", "SECRET")
+        self.put(home, ".claude/projects/notes.md", "fine")
+        os.symlink(home + "/.commandcode/auth.json", self.repo + "/innocent.txt")
+        os.symlink(home + "/.commandcode", self.repo + "/docs")
+        old, ENV["HOME"] = ENV["HOME"], home
+        self.addCleanup(ENV.__setitem__, "HOME", old)
+        for tool, args in (("read_file", {"absolute_path": home + "/.commandcode/auth.json"}),
+                           ("Read", {"file_path": self.repo + "/innocent.txt"}),
+                           ("Read", {"file_path": "innocent.txt"}),
+                           ("read_file", {"absolute_path": "~/.commandcode/auth.json"}),
+                           ("read_file", {"absolute_path": home + "/.claude/../.commandcode/auth.json"}),
+                           ("read_multiple_files", {"paths": ["README", home + "/.claude/.credentials.json"]}),
+                           ("grep", {"pattern": "S", "path": home}), ("grep", {"pattern": "S", "path": "docs"}),
+                           ("Grep", {"pattern": "S", "path": "/"}), ("Glob", {"pattern": "*", "directory": home + "/.claude"})):
+            why = self.hook("before", tool, **args)
+            self.assertIsNotNone(why, (tool, args))
+            self.assertIn("login is kept", why)
+        self.assertIsNone(self.hook("before", "Read", file_path=home + "/.claude/projects/notes.md"))
+        self.assertIsNone(self.hook("before", "Read", file_path=self.repo + "/README"))
+        self.assertIsNone(self.hook("before", "Write", file_path=self.repo + "/x", content=home + "/.commandcode/auth.json"))
+
     def setup_made(self, path, text):
         self.put(self.repo, path, text)
         with open(os.path.join(self.repo, ".git/agentnet-setup"), "a") as f:

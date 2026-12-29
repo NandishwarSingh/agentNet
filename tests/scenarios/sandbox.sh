@@ -7,6 +7,7 @@ bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 srv=""
 trap 'if [ -n "$srv" ]; then kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null; fi; rm -rf "$tmp"' EXIT
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 fail=0
 check() { # name, expected (yes/no), command...

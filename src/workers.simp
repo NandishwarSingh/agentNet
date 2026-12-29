@@ -207,6 +207,11 @@ fn agentnet_service_pid() -> int {
 fn box_run_reading(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (str, str, int, error) {
     let (j0, se) = job_start(home, port_lo, name, extra_read, cmd, limit_ms);
     if (se != ok) { return "", "", -1, se; }
+    let (out, err, code, e) = job_watch(j0, cmd, limit_ms);
+    return out, err, code, e;
+}
+
+fn job_watch(j0: Job, cmd: list str, limit_ms: int) -> (str, str, int, error) {
     let mut j = j0;
     j.keep = 0;
     while (job_open(j) && !job_late(j)) {
@@ -247,7 +252,11 @@ fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> 
 // Is Command Code logged in inside this sandbox?
 fn login_ok(home: str, port_lo: int, name: str) -> (bool, str) {
     let (p, _pe) = program_for(kind_command_code(), home);
-    let (out, code, e) = box_run(home, port_lo, name, login_status_cmd(kind_command_code(), p), 60000);
+    let cmd = login_status_cmd(kind_command_code(), p);
+    let (j, se) = job_start_program(home, port_lo, p.reads, program_env(p, name, home, port_lo), cmd, 60000);
+    if (se != ok) { return false, se.msg; }
+    let (so, serr, code, e) = job_watch(j, cmd, 60000);
+    let out = so + serr;
     if (e != ok) { return false, e.msg; }
     if (logged_in(kind_command_code(), out, code)) { return true, ""; }
     let mut why = str_trim(out);
@@ -272,6 +281,17 @@ fn box_exec(w: Worker, p: Program, cmd: list str) -> error {
     return proc_exec(sandbox_exec_path(), sargs, program_env(p, w.name, w.sandbox, w.port_lo));
 }
 
+// Become the worker's agent program, on this terminal.
+fn program_exec(w: Worker, p: Program, cmd: list str) -> error {
+    let (sargs0, ae) = box_start(w.sandbox, w.port_lo, p.reads, list str);
+    if (ae != ok) { return ae; }
+    let mut sargs = sargs0;
+    for (i in 0..len(cmd)) { push(sargs, cmd[i]); }
+    let ce = change_dir(w.sandbox);
+    if (ce != ok) { return ce; }
+    return proc_exec(sandbox_exec_path(), sargs, program_env(p, w.name, w.sandbox, w.port_lo));
+}
+
 // Log a worker in to its program on this terminal.
 fn login_exec(w: Worker) -> error {
     let (p, pe) = program_for(w.kind, w.sandbox);
@@ -281,7 +301,19 @@ fn login_exec(w: Worker) -> error {
         print("open the link it prints, sign in with the account this worker should use, and paste the code from that page here");
     }
     print("once it's logged in, the service marks " + w.name + " ready within a few seconds (agentNet up if it isn't running)");
-    return box_exec(w, p, login_cmd(w.kind, p));
+    // the program is started by sandbox-exec (guard.simp), so the shell that
+    // runs the steps is outside the sandbox, and runs nothing else
+    let (sargs, ae) = box_start(w.sandbox, w.port_lo, p.reads, list str);
+    if (ae != ok) { return ae; }
+    let mut a = list str;
+    push(a, "-c");
+    push(a, login_script(w.kind));
+    push(a, sandbox_exec_path());
+    for (i in 0..len(sargs)) { push(a, sargs[i]); }
+    for (i in 0..len(p.start)) { push(a, p.start[i]); }
+    let ce = change_dir(w.sandbox);
+    if (ce != ok) { return ce; }
+    return proc_exec("/bin/sh", a, program_env(p, w.name, w.sandbox, w.port_lo));
 }
 
 // agentNet login <name>: log a worker in, for the first time or again.
@@ -585,7 +617,14 @@ fn cmd_exec(args: list str) -> int {
     let (p, pe) = program_for(w.kind, w.sandbox);
     if (pe != ok) { eprint("agentNet exec: " + pe.msg); return 1; }
     // Claude Code isn't in a folder on the sandbox's PATH
-    if (w.kind == kind_claude() && cmd[0] == "claude") { cmd[0] = p.exe; }
+    if ((w.kind == kind_claude() && cmd[0] == "claude") || cmd[0] == "command-code") {
+        // the program itself: started the way a run starts it
+        let mut own = p.start;
+        for (i in 1..len(cmd)) { push(own, cmd[i]); }
+        let xs = program_exec(w, p, own);
+        eprint("agentNet exec: " + xs.msg);
+        return 1;
+    }
     let xe = box_exec(w, p, cmd);
     eprint("agentNet exec: " + xe.msg);
     return 1;

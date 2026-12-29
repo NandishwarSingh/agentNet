@@ -36,6 +36,7 @@ import "outline.simp";
 import "runner.simp";
 import "sandbox.simp";
 import "workspace.simp";
+import "guard.simp";
 
 extern fn flock(fd: i32, op: i32) -> i32;
 
@@ -575,6 +576,24 @@ fn read_stdin() -> str {
 
 // agentNet hook before|after <repo>: called by the worker's program around
 // every tool, with what the tool is about to do or did as JSON on stdin.
+// Is a login's file or folder among a file tool's arguments? Whatever the
+// argument is called: programs name them differently.
+fn names_login(nodes: list JsonNode, at: int, cwd: str) -> bool {
+    let (home, hh) = env("HOME");
+    if (!hh) { return false; }
+    if (json_kind(nodes, at) == json_kind_str()) { return reads_login(home, cwd, json_str_decoded(nodes, at)); }
+    let mut v = nodes[at].first_child;
+    while (v != -1) {
+        let key = nodes[v].key;
+        // texts to write or look for, not places
+        if (key != "content" && key != "old_value" && key != "new_value" && key != "old_string" && key != "new_string" && key != "pattern" && key != "query") {
+            if (names_login(nodes, v, cwd)) { return true; }
+        }
+        v = nodes[v].next_sibling;
+    }
+    return false;
+}
+
 fn cmd_hook(args: list str) -> int {
     if (len(args) != 2) { return usage_error("hook is for a worker's program to call"); }
     let input = read_stdin();
@@ -595,6 +614,10 @@ fn cmd_hook(args: list str) -> int {
     }
     let mut cwd = json_text(nodes, root, "cwd");
     if (cwd == "") { cwd = h.repo; }
+    if (args[0] == "before" && group != "shell" && ti >= 0 && names_login(nodes, ti, cwd)) {
+        hook_deny("That's where this worker's login is kept. Nothing in a task needs it, and what's in it must not be read, written down or passed on.");
+        return 0;
+    }
     let rel = repo_path(h, cwd, path);
     hands_lock(h);
     if (args[0] == "before") {

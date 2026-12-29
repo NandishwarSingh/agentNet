@@ -263,9 +263,8 @@ fn hooks_json(exe: str, repo: str) -> str {
         "\"PostToolUse\":" + one + json_quote(cmd + "after " + sh_word(repo)) + "}]}]}";
 }
 
-fn command_code_run_cmd(prompt: str, o: RunOpts) -> list str {
-    let mut cmd = list str;
-    push(cmd, "command-code");
+fn command_code_run_cmd(start: list str, prompt: str, o: RunOpts) -> list str {
+    let mut cmd = start;
     push(cmd, "-p");
     push(cmd, prompt);
     push(cmd, "--output-format");
@@ -291,33 +290,28 @@ fn run_start(name: str, home: str, port_lo: int, prompt: str, o: RunOpts) -> (Ru
     if (ge != ok) { return h, ge; }
     let mut cmd = list str;
     if (o.kind == kind_claude()) {
-        cmd = claude_run_cmd(prog.exe, home, prompt, o);
+        cmd = claude_run_cmd(prog.start[0], home, prompt, o);
     } else {
-        cmd = command_code_run_cmd(prompt, o);
+        cmd = command_code_run_cmd(prog.start, prompt, o);
         h.result.cc_version = command_code_version();
     }
-    let mut full = list str;
-    if (o.dir != "") {
-        // start in a folder inside the home: cd there, then exec the program
-        push(full, "/bin/sh");
-        push(full, "-c");
-        push(full, "cd \"$1\" && shift && exec \"$@\"");
-        push(full, "sh");
-        push(full, o.dir);
-    }
-    for (i in 0..len(cmd)) { push(full, cmd[i]); }
     let mut reads = prog.reads;
     for (i in 0..len(o.reads)) { push(reads, o.reads[i]); }
-    let (sargs, ae) = box_args_with(home, port_lo, reads, o.writes, full);
+    let (sargs0, ae) = box_start(home, port_lo, reads, o.writes);
     if (ae != ok) { return h, ae; }
+    let mut sargs = sargs0;
+    for (i in 0..len(cmd)) { push(sargs, cmd[i]); }
     let mut po = proc_opts();
     po.stderr_pipe = true;
     po.new_group = true;
-    // start from /: the sandbox can't read where we are, and the home is
-    // the worker's to rearrange
-    let cde = change_dir("/");
-    if (cde != ok) { return h, cde; }
+    // It starts where this process is. The worker can make its folder a
+    // link to anywhere, but being in a folder opens nothing in it.
+    let mut start = home;
+    if (o.dir != "") { start = o.dir; }
+    let cde = change_dir(start);
+    if (cde != ok) { let _cd = change_dir("/"); return h, cde; }
     let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, program_env(prog, name, home, port_lo), po);
+    let _back = change_dir("/");
     if (se != ok) { return h, se; }
     let _a = fd_close(p.stdin);
     let _b = fd_close(p.cdp_in);

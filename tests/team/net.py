@@ -33,7 +33,7 @@ class Net:
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="agentnet-team."))
         self.home = os.path.join(self.root, "state")
         self.repo = os.path.join(self.root, "repo")
-        self.env = dict(os.environ, AGENTNET_HOME=self.home, AGENTNET_AUTOSTART="0", **env)
+        self.env = dict(os.environ, AGENTNET_HOME=self.home, AGENTNET_HOME_PROGRAMS="1", AGENTNET_AUTOSTART="0", **env)
         self.boxes = {}
         for name in workers:
             self.cli("add", name, "--no-login")

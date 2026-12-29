@@ -8,6 +8,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-gate.XXXXXX")
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 export AGENTNET_RETRY_BASE_MS=15000
 trap '"$bin" down > /dev/null 2>&1; rm -rf "$tmp"' EXIT

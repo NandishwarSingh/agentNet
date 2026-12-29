@@ -6,6 +6,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 boss=""
 trap '"$bin" down > /dev/null 2>&1; if [ -n "$boss" ]; then kill "$boss" 2>/dev/null; fi; rm -rf "$tmp"' EXIT

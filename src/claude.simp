@@ -19,6 +19,7 @@ import "../.toolchain/simple/lib/bytes.simp";
 import "../.toolchain/simple/lib/time.simp";
 import "runner.simp";
 import "sandbox.simp";
+import "guard.simp";
 
 fn kind_command_code() -> str { return "command-code"; }
 fn kind_claude() -> str { return "claude"; }
@@ -56,7 +57,7 @@ fn model_only_for(model: str) -> str {
 // The program a kind of worker runs: what to start, the paths outside the
 // worker's home it has to read, and variables on top of box_env's.
 struct Program {
-    exe: str,
+    start: list str,  // how it's started, up to its own arguments
     reads: list str,
     env: list str,
 }
@@ -108,11 +109,11 @@ fn claude_env(home: str) -> list str {
 }
 
 fn program_for(kind: str, home: str) -> (Program, error) {
-    let mut p = Program { exe: "command-code", reads: list str, env: list str };
-    if (kind != kind_claude()) { return p, ok; }
+    let mut p = Program { start: list str, reads: list str, env: list str };
+    if (kind != kind_claude()) { p.start = command_code_start(home); return p, ok; }
     let (exe, e) = claude_exe();
     if (e != ok) { return p, e; }
-    p.exe = exe;
+    push(p.start, exe);
     push(p.reads, claude_reads(exe));
     p.env = claude_env(home);
     return p, ok;
@@ -125,22 +126,16 @@ fn program_env(p: Program, name: str, home: str, port_lo: int) -> list str {
     return e;
 }
 
-// The command that logs the worker in on the user's terminal. Claude Code's
-// then says which account it is: the browser may be signed in to another.
-fn login_cmd(kind: str, p: Program) -> list str {
-    let mut c = list str;
-    if (kind != kind_claude()) { push(c, p.exe); push(c, "login"); return c; }
-    push(c, "/bin/sh");
-    push(c, "-c");
-    push(c, "\"$1\" auth login --claudeai && \"$1\" auth status --text");
-    push(c, "sh");
-    push(c, p.exe);
-    return c;
+// What logs the worker in on the user's terminal, after sandbox-exec and
+// its arguments ("$0" "$@"). Claude Code's then says which account it is:
+// the browser may be signed in to another.
+fn login_script(kind: str) -> str {
+    if (kind != kind_claude()) { return "\"$0\" \"$@\" login"; }
+    return "\"$0\" \"$@\" auth login --claudeai && \"$0\" \"$@\" auth status --text";
 }
 
 fn login_status_cmd(kind: str, p: Program) -> list str {
-    let mut c = list str;
-    push(c, p.exe);
+    let mut c = p.start;
     if (kind == kind_claude()) { push(c, "auth"); }
     push(c, "status");
     return c;

@@ -9,6 +9,7 @@
 import "../.toolchain/simple/lib/fs.simp";
 import "../.toolchain/simple/lib/bytes.simp";
 import "../build/gen/profiles.simp";
+import "guard.simp";
 
 fn port_block_size() -> int { return 20; }
 fn first_test_port() -> int { return 47800; }
@@ -122,7 +123,7 @@ fn box_policy_with(home: str, port_lo: int, extra_read: list str, extra_write: l
         let at = "ip \"localhost:" + str(p) + "\"))\n";
         ports = ports + "(allow network-outbound (remote " + at + "(allow network-bind network-inbound (local " + at;
     }
-    return profile_worker() + lookups + reads + profile_network() + ports, ok;
+    return profile_worker() + lookups + reads + profile_network() + ports + guard_policy(home), ok;
 }
 
 // The start of every shell script that runs git for agentNet in a sandbox.
@@ -169,7 +170,10 @@ fn box_args_reading(home: str, port_lo: int, extra_read: list str, cmd: list str
     return a, e;
 }
 
-fn box_args_with(home: str, port_lo: int, extra_read: list str, extra_write: list str, cmd: list str) -> (list str, error) {
+// sandbox-exec's arguments up to the command. The agent program is started
+// this way, by sandbox-exec itself (guard.simp), in the folder the caller
+// is in.
+fn box_start(home: str, port_lo: int, extra_read: list str, extra_write: list str) -> (list str, error) {
     let mut a = list str;
     let (policy, pe) = box_policy_with(home, port_lo, extra_read, extra_write);
     if (pe != ok) { return a, pe; }
@@ -177,6 +181,13 @@ fn box_args_with(home: str, port_lo: int, extra_read: list str, extra_write: lis
     push(a, policy);
     push(a, "-D");
     push(a, "BOX=" + home);
+    return a, ok;
+}
+
+fn box_args_with(home: str, port_lo: int, extra_read: list str, extra_write: list str, cmd: list str) -> (list str, error) {
+    let (a0, pe) = box_start(home, port_lo, extra_read, extra_write);
+    let mut a = a0;
+    if (pe != ok) { return a, pe; }
     push(a, "/bin/sh");
     push(a, "-c");
     push(a, "cd \"$HOME\" && exec \"$@\"");

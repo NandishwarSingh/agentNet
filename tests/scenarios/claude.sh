@@ -7,6 +7,7 @@ cd "$(dirname "$0")/../.." || exit 1
 if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP scenario/claude (needs macOS)"; exit 0; fi
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state" AGENTNET_LOGIN_CHECK_MS=300 AGENTNET_RETRY_BASE_MS=300
 trap '"$bin" down > /dev/null 2>&1; rm -rf "$tmp"' EXIT
 fail=0

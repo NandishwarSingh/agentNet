@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 export AGENTNET_AUTOSTART=0   # queueing a task would start the service
 at=@; git init -q "$tmp/repo"; echo hi > "$tmp/repo/README.md"; git -C "$tmp/repo" add -A

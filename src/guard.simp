@@ -1,0 +1,143 @@
+// A worker's login, kept from the code it runs. The login is a file in the
+// worker's own home, and that home is where all of its code runs: its
+// tests, the packages it installs, and in a project the parts other workers
+// landed. So the sandbox lets only the agent program itself at the file.
+//
+//   - The rule goes by the running program's path (process-path), which the
+//     kernel knows and a process can't choose.
+//   - Nothing in the sandbox can start that program: sandbox-exec did, once,
+//     and any other exec of it is refused. Otherwise code could have it read
+//     the file out.
+//   - Command Code is a script for node, and node runs anybody's script. It
+//     gets a copy of node of its own under another name, outside every
+//     worker's reach; the node on PATH stays for the code.
+//
+//   - The program has file tools of its own, which the model can point at
+//     anything. The hook around every tool (hook.simp) refuses the ones
+//     that would read a login (reads_login).
+//
+// What this doesn't cover: the program talked into using its login, by what
+// it reads. Its plan can be used up that way.
+
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "claude.simp";
+import "mail.simp";
+import "paths.simp";
+import "sandbox.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+
+// Where each program keeps its login, in the home, with the folder it's in.
+fn login_folders() -> list str { let mut f = list str; push(f, "/.commandcode"); push(f, "/.claude"); return f; }
+fn login_files() -> list str { let mut f = list str; push(f, "/.commandcode/auth.json"); push(f, "/.claude/.credentials.json"); return f; }
+
+fn found_on_path(name: str) -> str {
+    let dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+    for (i in 0..len(dirs)) {
+        if (!path_exists(dirs[i] + "/" + name)) { continue; }
+        let (real, e) = real_path(dirs[i] + "/" + name);
+        if (e == ok) { return real; }
+    }
+    return "";
+}
+
+// agentNet's own copy of the installed node, made again when that one
+// changes; "" without node, or when it can't be copied.
+fn guarded_node() -> str {
+    let node = found_on_path("node");
+    if (node == "") { return ""; }
+    let (dir, de) = state_dir();
+    if (de != ok) { return ""; }
+    let mut st = list str;
+    push(st, "-L"); push(st, "-f"); push(st, "%z %m"); push(st, node);
+    let (stamp, _sc, _se) = proc_run("/usr/bin/stat", st, git_plain_env());
+    let want = node + "\n" + stamp;
+    let at_dir = dir + "/programs/node";
+    let copy = at_dir + "/bin/agentnet-node";
+    let (have, _he) = read_file(at_dir + "/of");
+    if (have != want || !path_exists(copy)) {
+        if (mkdir_p(at_dir + "/bin") != ok) { return ""; }
+        let mut a = list str;
+        push(a, "-c"); push(a, "-p"); push(a, node); push(a, copy + ".new");
+        let (_o, code, e) = proc_run("/bin/cp", a, git_plain_env());
+        if (e != ok || code != 0) { return ""; }
+        // it finds its libraries next to its own folder
+        let _r = remove_file(at_dir + "/lib");
+        let mut l = list str;
+        push(l, "-s"); push(l, parent_dir(parent_dir(node)) + "/lib"); push(l, at_dir + "/lib");
+        let (_lo, _lc, _le) = proc_run("/bin/ln", l, git_plain_env());
+        if (rename_path(copy + ".new", copy) != ok) { return ""; }
+        let _w = write_file(at_dir + "/of", want);
+    }
+    let (real, re) = real_path(copy);
+    if (re != ok) { return ""; }
+    return real;
+}
+
+// How Command Code is started: its script with agentNet's node. A test's
+// stand-in is in the worker's home, and AGENTNET_HOME_PROGRAMS=1 says to
+// take it from there.
+fn command_code_start(home: str) -> list str {
+    let mut start = list str;
+    let (own, _h) = env("AGENTNET_HOME_PROGRAMS");
+    let script = found_on_path("command-code");
+    if (own != "1" && str_ends_with(script, "js")) {
+        let node = guarded_node();
+        if (node != "") { push(start, node); push(start, script); return start; }
+    }
+    if (own == "1" && path_exists(home + "/.local/bin/command-code")) { push(start, home + "/.local/bin/command-code"); }
+    else { push(start, "command-code"); }
+    return start;
+}
+
+fn is_inside(path: str, folder: str) -> bool { return path == folder || str_starts_with(path, folder + "/"); }
+
+// Would a file tool pointed at `path` read a login? It would when that is
+// the file, the folder it's in, or a folder above that (a search).
+fn reads_login(home: str, cwd: str, path_in: str) -> bool {
+    let mut path = str_trim(path_in);
+    if (path == "" || len(path) > 4096) { return false; }
+    if (path == "~" || str_starts_with(path, "~/")) { path = home + substr(path, 1, len(path)); }
+    if (path[0] != '/') { path = cwd + "/" + path; }
+    let (real, e) = real_path(path);
+    if (e != ok) { return false; }  // there's nothing there to read
+    let folders = login_folders();
+    for (i in 0..len(folders)) {
+        let (folder, fe) = real_path(home + folders[i]);
+        if (fe != ok) { continue; }
+        // Claude Code keeps its own work next to its login: only the file
+        // itself, and searches over the folder
+        if (real == "/" || is_inside(folder, real)) { return true; }
+        let (file, le) = real_path(home + login_files()[i]);
+        if (le == ok && real == file) { return true; }
+    }
+    return false;
+}
+
+// The end of every worker policy. Later rules win, so these stand whatever
+// came before.
+fn guard_policy(home: str) -> str {
+    let mut only = "";
+    let mut s = "\n; Logins: for the agent program itself, not for the code it runs.\n";
+    let node = guarded_node();
+    if (node != "" && policy_safe_path(node)) {
+        only = only + " (require-not (process-path \"" + node + "\"))";
+        s = s + "(allow file-read* (subpath \"" + parent_dir(parent_dir(node)) + "\"))\n" +
+            "(deny process-exec* (require-all (literal \"" + node + "\") (require-not (process-path \"/usr/bin/sandbox-exec\"))))\n";
+    }
+    let (claude, ce) = claude_exe();
+    if (ce == ok && policy_safe_path(claude)) {
+        only = only + " (require-not (process-path \"" + claude + "\"))";
+        // it starts itself again for its built-in search
+        s = s + "(deny process-exec* (require-all (literal \"" + claude + "\") (require-not (process-path \"/usr/bin/sandbox-exec\")) (require-not (process-path \"" + claude + "\"))))\n";
+    }
+    let files = login_files();
+    let folders = login_folders();
+    for (i in 0..len(files)) {
+        s = s + "(deny file-read-data file-read-xattr file-write* file-link (require-all (literal \"" + home + files[i] + "\")" + only + "))\n";
+        // moved away, the folder would take the file to a path without a rule
+        s = s + "(deny file-write-unlink (require-all (literal \"" + home + folders[i] + "\")" + only + "))\n";
+    }
+    return s;
+}
