@@ -9,6 +9,7 @@ import "tasks.simp";
 import "workers.simp";
 import "settings.simp";
 import "claude.simp";
+import "facts.simp";
 
 // The full commit id `rev` names in the git repo at `repo`.
 fn git_commit(repo: str, rev: str) -> (str, error) {
@@ -31,19 +32,23 @@ fn one_line(s: str, max: int) -> str {
     return out;
 }
 
+// agentNet task "<question>" --research [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
 // agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
 fn cmd_task(args: list str) -> int {
     let mut t = task_none();
     let mut repo = "";
     let mut base = "HEAD";
     let mut route = "";
+    let mut research = false;
+    let mut based = false;
     let mut i = 0;
     while (i < len(args)) {
         let a = args[i];
+        if (a == "--research") { research = true; i = i + 1; continue; }
         if (a == "--repo" || a == "--base" || a == "--test" || a == "--route" || a == "--worker" || a == "--model" || a == "--effort") {
             if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
             if (a == "--repo") { repo = args[i + 1]; }
-            if (a == "--base") { base = args[i + 1]; }
+            if (a == "--base") { base = args[i + 1]; based = true; }
             if (a == "--test") { t.test_cmd = args[i + 1]; }
             if (a == "--route") { route = args[i + 1]; }
             if (a == "--worker") { t.want_worker = args[i + 1]; }
@@ -60,9 +65,16 @@ fn cmd_task(args: list str) -> int {
         }
     }
     if (t.instructions == "") { return usage_error("task: what should be done? agentNet task \"<instructions>\" --repo <path>"); }
-    if (repo == "") { return usage_error("task: which repo? --repo <path>"); }
-    let (db, _dir, oe) = open_state();
+    if (research && (repo != "" || based || t.test_cmd != "")) { return usage_error("task: --research has its own repo and check, so no --repo, --base or --test"); }
+    if (repo == "" && !research) { return usage_error("task: which repo? --repo <path>, or --research for a question to answer from the web"); }
+    let (db, dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet task: " + oe.msg); return 1; }
+    if (research) {
+        let (r, pe) = research_repo(dir);
+        if (pe != ok) { let _c = db_close(db); eprint("agentNet task: " + pe.msg); return 1; }
+        repo = r;
+        t.test_cmd = research_check();
+    }
     let (id, msg, qe) = queue_task(db, t.instructions, repo, base, t.test_cmd, route, t.want_worker, t.model, t.effort);
     let _c = db_close(db);
     if (qe != ok) { eprint("agentNet task: " + qe.msg); return 1; }

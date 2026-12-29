@@ -61,6 +61,9 @@ Those numbers are the baseline phase D is measured against.
 - 2026-12-21: The owner dropped the "someone else follows the install guide unaided" check from D3, and approved D4 (retiring the old setup) ahead of time.
 - 2026-12-22: C5's load check is for 3 workers instead of 4. There are three Command Code logins, and three real workers peaked at a load of 3.41 on 10 cores.
 - 2026-12-23: A worker can run Claude Code as well as Command Code. It runs the copy installed on the Mac, read-only, rather than one per worker, and takes only the tasks that name it while there are Command Code workers, so its plan goes to the work the boss picks. Its login is the worker's own and never the user's; agentNet doesn't move a task to another Claude account when one reaches its limit.
+- 2026-12-29: agentNet is used from any Claude Code session instead of one boss session it starts itself (phase E). `agentNet up` still opens such a session. The working rules come from the MCP server's `instructions`, which Claude Code loads at the start of a session and cuts at 4,096 characters.
+- 2026-12-29: A session waits with `agentNet wait <task>...`, run by Claude Code in the background, not with an MCP tool. Tried both in a real interactive session: results of both arrived by themselves, but the slow tool call held the session until Claude Code moved it to the background (two minutes by default). Waiting by task id also means that several sessions can share the workers without hearing about each other's tasks.
+- 2026-12-29: Research is a task like any other, on a built-in repo with a check of its own, so the queue, retries, handoffs and answers work for it unchanged.
 
 ## Phases
 
@@ -70,6 +73,7 @@ Those numbers are the baseline phase D is measured against.
 | B | Tasks end to end | about 14 h | A | From a Claude Code session, a real task is created over MCP, done by a Command Code worker and checked by agentNet's own test run, with zero boss turns between creating it and the single event that says it passed |
 | C | A fleet that holds up | about 10 h | B | Chaos run: during a 5-task batch, remove a busy worker, add a new one, cut the network for 2 minutes and fake a quota hit; every task still ends done or failed with a reason, none lost and none run twice |
 | D | Mature and measured | about 8 h | C | A 10-task batch against the baseline above: boss input tokens per merged task at most half (10 million or less), zero check-ins that find nothing, and median time from done to verdict under 5 minutes |
+| E | A harness for any session | about 14 h | D | From a plain Claude Code session in any folder, a real question is answered by workers with every quote checked against its page, and the owner types no command |
 
 ## Where it stands on 2026-12-22
 
@@ -167,3 +171,15 @@ Exit: the chaos run in the gate, with each task's end state in C6's status.
 | D19 | Pause and resume a worker | `agentNet pause w1` gives a worker no new tasks and lets it finish the one it has; neither a limit that ends nor a restart of the service ends the pause, only `agentNet resume w1` does; a scenario test covers all of it | 1 h | done 2026-12-24: tests/scenarios/pause.sh passes 18 checks; the pause is the owner's own flag in the workers table, shown by status, ls and worker_list | core | |
 
 Exit: the gate above, with the measured numbers in D5's status.
+
+## Phase E: A harness for any session (about 14 h)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| E1 | Use it from any Claude Code session | After `agentNet connect`, a new session in any folder has the tools and the working rules, queueing a task starts the service, and `agentNet wait` ends when one of the named tasks needs the session; a scenario test covers each, and one real session does a task from start to finish without being told how | 4 h | doing: built 2026-12-29 on the branch `harness`: src/connect.simp, src/wait.simp, instructions and autostart in src/mcp_server.simp; tests/scenarios/session.sh passes 30 checks, `connect` and `disconnect` were run with the real Claude Code on a throwaway config folder, and a real session waited for a real task with `agentNet wait`. Left: one real session that does a whole task through the tools after `connect` | core, cli | |
+| E2 | Research tasks | `--research` (or `research: true`) queues a question without a repo; the check opens every cited page and looks for the quote, a made-up quote fails the task, and a real worker's answer goes through it | 4 h | doing: built 2026-12-29: src/facts.simp; tests/scenarios/facts.sh passes 32 checks, and on real pages, inside the check's sandbox, 6 of 6 real quotes were found and a planted fake was not. Two real DeepSeek workers' answers were checked with it: one passed (18 of 23 quotes on their pages, 5 on Etsy, which refuses curl), the other had 4 of 16 that weren't there and came back with 15 of 15 after one round of feedback. Left: the same in one go, queued with `--research` on the installed version | core | |
+| E3 | A check says when it can't tell | A test that fails on the untouched base too, because the check's sandbox refuses something, ends as "couldn't be checked" instead of failed | 2 h | done 2026-12-29: src/verify.simp, built by agentNet as task 72 by claude-1 and reviewed; tests/scenarios/verify.sh passes 20 checks, one for each outcome. Nine real tasks had been marked failed because Go's tests ask for a random port | core | |
+| E4 | `agentNet run` goes through the queue | It's recorded, retried and continued like a task, and the worker shows as busy meanwhile; a test covers it | 2 h | open | core | |
+| E5 | A board of checked facts | Facts that passed and names already turned down are kept for a project and given to the next research task, which can't hand the same ones in again; a test covers it | 2 h | open | core | |
+
+Exit: a real question answered by workers from a plain Claude Code session, with every quote checked, and no command typed by the owner.

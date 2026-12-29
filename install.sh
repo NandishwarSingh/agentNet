@@ -134,11 +134,11 @@ Next steps (the README walks through each one):
      For a Claude Code worker instead:
        agentNet add w1 --kind claude
 
-  2. From the repository you want to work on, start the service and the
-     boss (Claude Code) in this terminal:
+  2. Give your Claude Code sessions agentNet's tools:
+       agentNet connect
+     Then ask for the team in any new session. To keep the tools out of
+     your other sessions, start one that has them instead:
        agentNet up
-     or only the service, to queue tasks by hand:
-       agentNet up --no-boss
 
   3. agentNet help lists every command.
 EOF

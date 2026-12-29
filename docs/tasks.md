@@ -1,7 +1,7 @@
 # How a task runs
 
 This page follows one task from `agentNet task` (or the boss's `task_create`)
-to the verdict, and covers answers, handoffs and the limits on each step. The
+to the verdict, and covers research, answers, handoffs and the limits on each step. The
 code is in src/service.simp, src/workspace.simp, src/verify.simp and
 src/fleet.simp.
 
@@ -180,6 +180,44 @@ blocks, so a test that compiles through Xcode may fail in the check.
 
 A task without a test command is reported as done but not checked.
 
+## Research tasks
+
+`agentNet task "<question>" --research` (or `research: true` in `task_create`)
+queues a question to answer from the web. It's a task like any other, in a
+clone of an empty repo that agentNet keeps at `~/.agentnet/research`, so
+retries, handoffs, questions and answers work the same. The worker writes
+`facts.json`:
+
+```json
+{"facts": [{"claim": "The course costs $449",
+            "url": "https://example.com/course",
+            "quote": "Enroll today for $449"}],
+ "not_found": ["how many people take the exam each year"]}
+```
+
+Its check is `agentNet check-facts facts.json`, run in the check's sandbox. It
+opens each url once with curl (8 at a time, 25 seconds and 8 MB each) and looks
+for the quote in the page's text, then in its source, since some pages keep
+their text in a script. Only letters and digits are compared, so quote marks,
+spaces and currency signs don't matter, but a number has to be the whole number:
+"$449" isn't found in "$4,490". `...` in a quote stands for up to 400 skipped
+letters, or for more when the piece after it is long, and then the result says the
+parts are far from each other. PDFs are read when `pdftotext` is installed. Each fact gets one of these:
+
+| Mark | Meaning |
+|---|---|
+| `on the page` | The quote is there. If a number in the claim isn't in the quote, it says which |
+| `NOT on the page` | The page opened and the quote isn't there: the task fails. It may still be real: a site can show other prices by country, or fill them in with a script, which curl doesn't run |
+| `couldn't open` | No answer, an error page or an empty one. The task fails only for other reasons, and when no page opened at all it's "couldn't check" |
+
+A fact without a claim, a full url and a quote of at least 12 letters or digits
+in one piece is a fault, and so is an answer without a `not_found` list or with nothing in
+it. A fault fails the task. There's no second run without the changes.
+
+"On the page" means the page says it. Whether the page is right, and whether the
+claim follows from the quote, is for whoever asked to judge. `task_result` shows
+every fact with its mark, its quote and its url.
+
 ## Failures
 
 Some failures are handled without the boss:
@@ -213,7 +251,14 @@ Some failures are handled without the boss:
 
 ## Events
 
-`agentNet events` prints a line for each of these and nothing else:
+A session waits for its own tasks with `agentNet wait <task>...`. It ends as soon
+as one of them has a verdict, failed, asks something or was cancelled, prints
+that line and names the ones still going. With `--all` it ends when all are over,
+or one asks something. It also ends, with exit code 1, when the service isn't
+running or no worker could take a queued task for 10 seconds, and says why.
+
+`agentNet events` prints a line for each of these and nothing else, for every
+task:
 
 ```text
 2026-12-21T21:50:25.242Z task 1 passed its check
@@ -299,6 +344,7 @@ with `partial.diff` applied and the handoff note in its prompt.
   service.log           one line for each thing the service did
   boxes/<name>/         homes of the workers agentNet made
   tasks/<id>/           changes.diff, verify.log, events.ndjson; partial.diff and handoff.txt after a handoff
+  research/             the empty repo research tasks start from
   verify/               a home for each check while it runs
   boss/mcp.json         the MCP config the boss starts with
   runs/                 event streams from agentNet run

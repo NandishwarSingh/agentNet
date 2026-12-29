@@ -12,6 +12,9 @@ import "fleet.simp";
 import "stats.simp";
 import "status.simp";
 import "logs.simp";
+import "wait.simp";
+import "connect.simp";
+import "facts.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -27,6 +30,10 @@ fn main() -> int {
         print("agentNet " + version());
         return 0;
     }
+    if (cmd == "connect") { return cmd_connect(args); }
+    if (cmd == "disconnect") { return cmd_disconnect(args); }
+    if (cmd == "check-facts") { return cmd_check_facts(args); }
+    if (cmd == "wait") { return cmd_wait(args); }
     if (cmd == "up") { return cmd_up(args); }
     if (cmd == "down") { return cmd_down(args); }
     if (cmd == "serve") { return cmd_serve(args); }

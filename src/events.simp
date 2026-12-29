@@ -1,6 +1,6 @@
 // agentNet events: one line per event that needs the boss, and silence
-// otherwise. The boss watches it with a single Monitor instead of checking
-// in on a timer.
+// otherwise, for every task. A session waits for its own tasks with
+// agentNet wait (wait.simp). Neither checks in on a timer.
 //
 // Lines are for: a task's check passed, failed, was skipped (no test
 // command) or couldn't tell (the sandbox refuses what the test needs), a

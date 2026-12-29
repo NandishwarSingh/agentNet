@@ -375,27 +375,6 @@ fn cmd_serve(args: list str) -> int {
     return 0;
 }
 
-// The path this program was started from, for starting it again.
-fn self_path() -> str {
-    let a0 = arg(0);
-    if (str_contains(a0, "/")) {
-        let (rp, re) = real_path(a0);
-        if (re == ok) { return rp; }
-        return a0;
-    }
-    let (path, _hp) = env("PATH");
-    let (dirs, _se) = str_split(path, ":");
-    for (i in 0..len(dirs)) {
-        let c = dirs[i] + "/" + a0;
-        if (len(dirs[i]) > 0 && path_exists(c)) {
-            let (rp, re) = real_path(c);
-            if (re == ok) { return rp; }
-            return c;
-        }
-    }
-    return a0;
-}
-
 fn pass_env() -> list str {
     let mut e = list str;
     let names = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TERM", "AGENTNET_HOME", "TMPDIR", "AGENTNET_RETRY_BASE_MS", "AGENTNET_PAUSE_MS", "AGENTNET_LOGIN_CHECK_MS",

@@ -35,7 +35,7 @@ CHECK_KINDS = ("verified", "verify-failed", "verify-skipped", "verify-unsure")
 
 BENCH_NOTE = """\
 This session is a benchmark run, driven by a harness instead of a person.
-- The harness watches `agentNet events` for you. Each line it prints comes to you as your next message, so don't start a Monitor, don't sleep or poll, and end your turn once you've dealt with the lines in front of you.
+- The harness watches `agentNet events` for you. Each line it prints comes to you as your next message, so don't run agentNet wait, don't sleep or poll, and end your turn once you've dealt with the lines in front of you.
 - Every task is for the repository at {repo}. Commit there; don't push.
 - Each task's diff is also saved as {state}/tasks/<task id>/changes.diff. After reading it with task_result, apply that file with git apply and commit.
 - Your Bash here can only run git apply, add, commit, status, diff, log and show; a command that runs anything else is refused as a whole. agentNet has already run each task's tests in its own sandbox, so don't run the code yourself.
@@ -155,8 +155,8 @@ class Boss:
         with open(self.cfg, "w") as f:
             json.dump({"mcpServers": {"agentNet": {"command": a.agentnet, "args": ["mcp"],
                                                    "env": {"AGENTNET_HOME": a.state}}}}, f)
-        with open(a.instructions) as f:
-            self.system = f.read().rstrip() + "\n\n" + BENCH_NOTE.format(repo=a.repo, state=a.state)
+        # the working rules (boss/instructions.md) come from the MCP server
+        self.system = BENCH_NOTE.format(repo=a.repo, state=a.state)
         with open(os.path.join(out, "boss-system-prompt.txt"), "w") as f:
             f.write(self.system)
 
@@ -382,7 +382,6 @@ def main():
     ap.add_argument("--tasks-file", required=True)
     ap.add_argument("--count", type=int, default=10)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--instructions", required=True, help="boss/instructions.md")
     ap.add_argument("--claude", default="claude")
     ap.add_argument("--model", default="")
     ap.add_argument("--effort", default="")

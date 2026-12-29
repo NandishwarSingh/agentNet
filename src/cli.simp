@@ -11,6 +11,7 @@ fn version() -> str {
 fn usage() -> str {
     return "usage: agentNet <command> [arguments]\n" +
         "\n" +
+        "  connect               give your Claude Code sessions agentNet's tools; disconnect undoes it\n" +
         "  up [--no-boss]        start the service, then the boss (Claude Code) here\n" +
         "  down                  stop the service, the boss and every worker\n" +
         "  add <name> [--kind command-code|claude] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]\n" +
@@ -26,6 +27,9 @@ fn usage() -> str {
         "                        run a command in a worker's sandbox\n" +
         "  task \"<instructions>\" --repo <path> [--base <rev>] [--test \"<cmd>\"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]\n" +
         "                        queue a task\n" +
+        "  task \"<question>\" --research [--worker <name>] ...\n" +
+        "                        queue a question to answer from the web; every quote is checked against its page\n" +
+        "  wait <task>... [--all]  return when one needs you, or with --all when every one is over\n" +
         "  tasks [--state <state>]  the tasks and where each stands\n" +
         "  cancel <task>         cancel a task\n" +
         "  answer <task> \"<text>\"  answer a task, or send it back with feedback\n" +

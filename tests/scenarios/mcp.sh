@@ -7,6 +7,7 @@ bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export AGENTNET_HOME="$tmp/state"
+export AGENTNET_AUTOSTART=0   # queueing a task would start the service
 at=@; git init -q "$tmp/repo"; echo hi > "$tmp/repo/README.md"; git -C "$tmp/repo" add -A
 git -C "$tmp/repo" -c user.name=t -c user.email="t${at}example.invalid" commit -q -m one
 python3 -I - "$bin" "$tmp/repo" <<'PY'

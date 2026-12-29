@@ -10,6 +10,8 @@ import "../.toolchain/simple/lib/json.simp";
 import "../.toolchain/simple/lib/sqlite.simp";
 import "../.toolchain/simple/lib/strings.simp";
 import "../.toolchain/simple/lib/time.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/bytes.simp";
 import "cli.simp";
 import "tasks.simp";
 import "workers.simp";
@@ -19,6 +21,9 @@ import "task_cmds.simp";
 import "sandbox.simp";
 import "fleet.simp";
 import "workspace.simp";
+import "facts.simp";
+import "service.simp";
+import "../build/gen/profiles.simp";
 
 fn a_str(args: str, key: str) -> (str, bool) {
     let (nodes, root, e) = json_parse(args);
@@ -63,15 +68,16 @@ fn mcp_tools_list() -> list McpTool {
             prop("effort", "string", "reasoning effort, e.g. low, medium, high"), "\"name\"")));
     push(t, mcp_tool("worker_remove", "Remove a worker. Its sandbox stays unless purge is true, and only sandboxes agentNet made can be purged.",
         schema(prop("name", "string", "worker name") + "," + prop("purge", "boolean", "also delete the sandbox"), "\"name\"")));
-    push(t, mcp_tool("task_create", "Queue a task: a worker gets a fresh clone of the repo at the base commit, does the instructions, and its changes come back as a diff that agentNet checks with the test command.",
+    push(t, mcp_tool("task_create", "Queue a task: a worker gets a fresh clone of the repo at the base commit, does the instructions, and its changes come back as a diff that agentNet checks with the test command. Or give it a question with research true: the worker answers from the web with claims, urls and quotes, and agentNet checks that each quote is on its page.",
         schema(prop("instructions", "string", "what to do, written for the worker") + "," +
-            prop("repo", "string", "path of a git repository on this Mac") + "," +
+            prop("repo", "string", "path of a git repository on this Mac; needed unless research is true") + "," +
+            prop("research", "boolean", "true for a question to answer from the web; it takes no repo, base or test") + "," +
             prop("base", "string", "commit, branch or tag to start from; HEAD if left out") + "," +
             prop("test", "string", "command run at the repo root to check the work, e.g. make test") + "," +
             prop("route", "string", "the kind of task, one of the routes worker_list shows: it picks the model, the effort and maybe the worker, unless given here") + "," +
             prop("worker", "string", "a specific worker; any free Command Code worker if left out (a claude worker only gets the tasks that name it)") + "," +
             prop("model", "string", "model for this task, overriding the worker's; a claude worker takes opus, sonnet, haiku or a full model id") + "," +
-            prop("effort", "string", "reasoning effort for this task, overriding the worker's"), "\"instructions\",\"repo\"")));
+            prop("effort", "string", "reasoning effort for this task, overriding the worker's"), "\"instructions\"")));
     push(t, mcp_tool("task_list", "List tasks, oldest first, optionally only those in one state (queued, running, done, failed, needs-input, cancelled).",
         schema(prop("state", "string", "only tasks in this state"), "")));
     push(t, mcp_tool("task_status", "One task's state, worker, check verdict and the start of its result.", schema(prop("id", "integer", "task id"), "\"id\"")));
@@ -187,17 +193,27 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
     }
     if (tool == "task_create") {
         let (ins, hi) = a_str(call.args, "instructions");
-        let (repo, hr) = a_str(call.args, "repo");
-        if (!hi || !hr) { return "task_create needs instructions and repo", true; }
-        let (base, _hb) = a_str(call.args, "base");
-        let (test, _ht) = a_str(call.args, "test");
+        let (repo_in, hr) = a_str(call.args, "repo");
+        let research = a_bool(call.args, "research");
+        if (!hi || (!hr && !research)) { return "task_create needs instructions, and a repo or research: true", true; }
+        let (base, hb) = a_str(call.args, "base");
+        let (test_in, ht) = a_str(call.args, "test");
+        let mut repo = repo_in;
+        let mut test = test_in;
+        if (research) {
+            if (hr || hb || ht) { return "a research task has its own repo and check: leave out repo, base and test", true; }
+            let (r, pe) = research_repo(dir);
+            if (pe != ok) { return pe.msg, true; }
+            repo = r;
+            test = research_check();
+        }
         let (route, _hr) = a_str(call.args, "route");
         let (worker, _hw) = a_str(call.args, "worker");
         let (model, _hm) = a_str(call.args, "model");
         let (effort, _he) = a_str(call.args, "effort");
-        let (_id, msg, qe) = queue_task(db, ins, repo, base, test, route, worker, model, effort);
+        let (id, msg, qe) = queue_task(db, ins, repo, base, test, route, worker, model, effort);
         if (qe != ok) { return qe.msg, true; }
-        return msg, false;
+        return msg + ensure_service(db, dir) + "\nTo hear when it needs you, run this in the background: agentNet wait " + str(id), false;
     }
     if (tool == "task_list") {
         let (state, _hs) = a_str(call.args, "state");
@@ -233,12 +249,22 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
     }
     if (tool == "task_result") {
         let mut out = "task " + str(t.id) + ": " + t.state + " on " + t.worker + "\n";
-        if (t.verify != "") { out = out + untrusted("check verdict and test output", t.verify) + "\n"; }
+        // a research task's answer is what the check printed: every fact,
+        // with what became of its quote
+        let (facts, fe) = read_file(task_dir(dir, t.id) + "/verify.log");
+        let answered = t.test_cmd == research_check() && t.verify != "" && fe == ok;
+        if (answered) {
+            let mut shown = facts;
+            if (len(shown) > 100000) { shown = substr(shown, 0, 100000) + "\n(cut here; all of it is in " + task_dir(dir, t.id) + "/verify.log)"; }
+            out = out + untrusted("the answer, each fact with what agentNet found on its page", shown) + "\n" +
+                "\"On the page\" means the page says it, not that it's true: judge the source, and whether the claim follows from the quote.\n";
+        } else if (t.verify != "") { out = out + untrusted("check verdict and test output", t.verify) + "\n"; }
         if (t.state == "needs-input") {
             out = out + "The worker stopped to ask something. Answer with task_answer; ask the owner first if it's theirs to decide.\n" +
                 untrusted("the worker's question", question_in(t.result)) + "\n";
         } else if (t.result != "") { out = out + untrusted("the worker's summary", t.result) + "\n"; }
-        if (t.diff_path != "") {
+        if (answered) { out = out + "answer file, as a diff: " + t.diff_path + "\n"; }
+        else if (t.diff_path != "") {
             let (d, de) = read_file(t.diff_path);
             if (de != ok) { out = out + "diff: couldn't read " + t.diff_path + "\n"; }
             else if (len(d) == 0) { out = out + "diff: no changes\n"; }
@@ -270,9 +296,65 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         if (!ht) { return "task_answer needs text", true; }
         let (msg, ae) = answer_task(db, id, text);
         if (ae != ok) { return ae.msg, true; }
-        return msg, false;
+        return msg + ensure_service(db, dir), false;
     }
     return "unknown tool " + tool, true;
+}
+
+// A queued task needs the service: start it if it isn't running. Returns
+// what to add to the tool's reply, "" when it was running already.
+// AGENTNET_AUTOSTART=0 leaves it to agentNet up.
+fn ensure_service(db: Db, dir: str) -> str {
+    let (auto, set) = env("AGENTNET_AUTOSTART");
+    if (set && auto == "0") { return ""; }
+    let (_pid, already, se) = start_service(db, dir);
+    if (se != ok) { return "\nIt stays in the queue: agentNet's service didn't start (" + se.msg + ")"; }
+    if (already) { return ""; }
+    return "\nStarted agentNet's service.";
+}
+
+// The MCP library answers initialize without instructions, so this does it:
+// they are how a Claude Code session that agentNet didn't start learns how
+// to work with the team. Claude Code cuts them at 4096 characters.
+fn answer_initialize(line: str) -> bool {
+    let (nodes, root, pe) = json_parse(line);
+    if (pe != ok || json_kind(nodes, root) != json_kind_object()) { return false; }
+    let id = json_get_key(nodes, root, "id");
+    let m = json_get_key(nodes, root, "method");
+    if (id < 0 || m < 0 || json_kind(nodes, m) != json_kind_str() || json_str_decoded(nodes, m) != "initialize") { return false; }
+    let mut version_wanted = "2025-06-18";
+    let p = json_get_key(nodes, root, "params");
+    if (p >= 0) {
+        let v = json_get_key(nodes, p, "protocolVersion");
+        if (v >= 0 && json_kind(nodes, v) == json_kind_str()) { version_wanted = json_str_decoded(nodes, v); }
+    }
+    let _e = mcp_result(json_stringify(nodes, id), "{\"protocolVersion\":" + json_quote(version_wanted) +
+        ",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"agentNet\",\"version\":" + json_quote(version()) +
+        "},\"instructions\":" + json_quote(str_trim(boss_instructions())) + "}");
+    return true;
+}
+
+// The next tool call from stdin; more = false once it has closed.
+fn next_call(srv_in: McpServer) -> (McpServer, McpCall, bool) {
+    let mut srv = srv_in;
+    while (true) {
+        let nl = str_find(srv.inbuf, "\n");
+        if (nl >= 0 && answer_initialize(substr(srv.inbuf, 0, nl))) {
+            srv.inbuf = substr(srv.inbuf, nl + 1, len(srv.inbuf));
+            continue;
+        }
+        if (nl >= 0) {
+            let line = substr(srv.inbuf, 0, nl);
+            srv.inbuf = substr(srv.inbuf, nl + 1, len(srv.inbuf));
+            let (call, got) = mcp_handle(srv, line);
+            if (got) { return srv, call, true; }
+            continue;
+        }
+        if (srv.eof) { return srv, mcp_no_call(), false; }
+        let (chunk, re) = fd_read(0, 65536);
+        if (re != ok) { srv = mcp_feed(srv, ""); } else { srv = mcp_feed(srv, chunk); }
+    }
+    return srv, mcp_no_call(), false;
 }
 
 // agentNet mcp
@@ -282,7 +364,7 @@ fn cmd_mcp(args: list str) -> int {
     if (oe != ok) { eprint("agentNet mcp: " + oe.msg); return 1; }
     let mut srv = mcp_server("agentNet", version(), mcp_tools_list());
     while (true) {
-        let (s2, call, more) = mcp_next(srv);
+        let (s2, call, more) = next_call(srv);
         srv = s2;
         if (!more) { break; }
         let (text, is_err) = mcp_do(db, dir, call);

@@ -22,6 +22,8 @@ import "sandbox.simp";
 import "jobs.simp";
 import "tasks.simp";
 import "workers.simp";
+import "procs.simp";
+import "facts.simp";
 
 struct Verify {
     task_id: int,
@@ -142,9 +144,23 @@ fn clone_start(v: Verify, dest: str, tdir: str) -> (Job, error) {
 }
 
 // Run the task's test command at the root of `repo`, one of the check's
-// clones.
+// clones. A research task's is this program, which the sandbox may read.
 fn test_start(v: Verify, repo: str) -> (Job, error) {
     let mut cmd = list str;
+    if (v.t.test_cmd == research_check()) {
+        let me = self_path();
+        let mut reads = list str;
+        push(reads, me);
+        push(cmd, "/bin/sh");
+        push(cmd, "-c");
+        push(cmd, "cd \"$1\" && exec \"$2\" check-facts \"$3\"");
+        push(cmd, "sh");
+        push(cmd, repo);
+        push(cmd, me);
+        push(cmd, facts_file());
+        let (rj, re) = job_start(v.home, v.port_lo, "verifier", reads, cmd, 1200000);
+        return rj, re;
+    }
     push(cmd, "/bin/sh");
     push(cmd, "-c");
     push(cmd, "cd \"$1\" && eval \"$2\"");
@@ -208,6 +224,10 @@ fn verify_next(db: Db, dir: str, v_in: Verify) -> (Verify, bool) {
         return v, true;
     }
     if (v.stage == "test") {
+        if (v.t.test_cmd == research_check() && code != -1) {
+            verify_record(db, dir, v.task_id, facts_verdict(code, output), output);
+            return v, false;
+        }
         if (code == 0) {
             verify_record(db, dir, v.task_id, "passed: " + v.t.test_cmd, output);
             return v, false;

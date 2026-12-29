@@ -14,6 +14,7 @@ import "../.toolchain/simple/lib/strings.simp";
 import "../.toolchain/simple/lib/sqlite.simp";
 import "../.toolchain/simple/lib/fs.simp";
 import "tasks.simp";
+import "facts.simp";
 import "workers.simp";
 import "sandbox.simp";
 import "jobs.simp";
@@ -126,6 +127,12 @@ fn diff_files(diff: str) -> int {
 // What the worker is told: where it is, what to do, and how its work is
 // collected.
 fn task_prompt(t: Task, ws: str, handoff: str) -> str {
+    if (t.test_cmd == research_check()) {
+        let mut r = research_prompt(ws);
+        if (handoff != "") { r = r + "\n" + handoff + "\n"; }
+        return r + "If you can't go on without a decision that isn't in the question, stop and reply with a message that starts with QUESTION: and asks for it.\n" +
+            "When you're done, reply with two or three sentences on what you found and what you couldn't.\n\nQuestion:\n" + t.instructions;
+    }
     let mut p = "You are working in a git repository at " + ws + ", checked out at commit " + t.base + ".\n" +
         "Do the task below by changing files in this repository only.\n" +
         "Don't commit, push, or change git settings: your changes are collected as a diff when you finish.\n";

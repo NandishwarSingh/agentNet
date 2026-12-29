@@ -1,0 +1,69 @@
+// agentNet connect: give every Claude Code session of this user agentNet's
+// tools, by adding its MCP server to Claude Code's user settings with
+// Claude Code's own command. agentNet disconnect takes it out again.
+
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/bytes.simp";
+import "cli.simp";
+import "boss.simp";
+import "procs.simp";
+import "paths.simp";
+
+fn server_name() -> str { return "agentNet"; }
+
+// Run claude mcp <args>; returns everything it printed, errors too.
+fn claude_mcp(claude: str, args: list str) -> (str, int, error) {
+    let mut a = list str;
+    push(a, "-c");
+    push(a, "exec \"$@\" 2>&1");
+    push(a, "sh");
+    push(a, claude);
+    push(a, "mcp");
+    for (i in 0..len(args)) { push(a, args[i]); }
+    let (out, code, e) = proc_run("/bin/sh", a, env_list());
+    return out, code, e;
+}
+
+fn remove_server(claude: str) -> bool {
+    let mut a = list str;
+    push(a, "remove"); push(a, "--scope"); push(a, "user"); push(a, server_name());
+    let (_out, code, e) = claude_mcp(claude, a);
+    return e == ok && code == 0;
+}
+
+// agentNet connect
+fn cmd_connect(args: list str) -> int {
+    if (len(args) != 0) { return usage_error("connect takes no arguments"); }
+    let claude = find_on_path("claude");
+    if (claude == "") { eprint("agentNet connect: Claude Code (claude) isn't on PATH"); return 1; }
+    // an older entry may point at another copy of agentNet, and adding over
+    // it is refused
+    let again = remove_server(claude);
+    let mut a = list str;
+    push(a, "add"); push(a, "--scope"); push(a, "user"); push(a, server_name());
+    let (_home, set) = env("AGENTNET_HOME");
+    if (set) {
+        let (dir, de) = state_dir();
+        if (de != ok) { eprint("agentNet connect: " + de.msg); return 1; }
+        push(a, "--env"); push(a, "AGENTNET_HOME=" + dir);
+    }
+    push(a, "--"); push(a, self_path()); push(a, "mcp");
+    let (out, code, e) = claude_mcp(claude, a);
+    if (e != ok) { eprint("agentNet connect: " + e.msg); return 1; }
+    if (code != 0) { eprint("agentNet connect: claude mcp add exited " + str(code) + ": " + str_trim(out)); return 1; }
+    if (again) { print("connected again: Claude Code now starts " + self_path()); }
+    else { print("connected: new Claude Code sessions have agentNet's tools"); }
+    print("In one, ask for the team in plain words. agentNet disconnect takes the tools out again.");
+    return 0;
+}
+
+// agentNet disconnect
+fn cmd_disconnect(args: list str) -> int {
+    if (len(args) != 0) { return usage_error("disconnect takes no arguments"); }
+    let claude = find_on_path("claude");
+    if (claude == "") { eprint("agentNet disconnect: Claude Code (claude) isn't on PATH"); return 1; }
+    if (!remove_server(claude)) { print("agentNet wasn't connected"); return 0; }
+    print("disconnected: new Claude Code sessions don't have agentNet's tools");
+    return 0;
+}
