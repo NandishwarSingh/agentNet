@@ -1,0 +1,97 @@
+// What effort to fall back to when a worker's program rejects the one it was
+// given. Reads only the program's own error text, never the worker's words,
+// and picks the nearest supported effort so a run can carry on.
+
+import "../.toolchain/simple/lib/strings.simp";
+
+// The effort to use instead of `wanted`, or "" when the message isn't about
+// an unknown effort, lists none, or names only `wanted`.
+fn effort_instead(message: str, wanted: str) -> str {
+    let text = str_to_lower(message);
+    // the earliest keyword leaves the longest rest to find a list in
+    let a = str_find(text, "unknown effort");
+    let b = str_find(text, "invalid effort");
+    let mut at = -1;
+    if (a >= 0) { at = a; }
+    if (b >= 0 && (at < 0 || b < at)) { at = b; }
+    if (at < 0) { return ""; }
+    let from = at + 14;
+
+    let mut start = -1;
+    let p1 = str_find_from(text, "supported values:", from);
+    if (p1 >= 0) { start = p1 + 17; }
+    let p2 = str_find_from(text, "supported:", from);
+    if (p2 >= 0 && (start < 0 || p2 + 10 < start)) { start = p2 + 10; }
+    let p3 = str_find_from(text, "must be one of:", from);
+    if (p3 >= 0 && (start < 0 || p3 + 15 < start)) { start = p3 + 15; }
+    if (start < 0) { return ""; }
+
+    // the list stops at a full stop, a line break or the end
+    let mut end = len(text);
+    let mut i = start;
+    while (i < len(text)) {
+        if (text[i] == '.' || text[i] == '\n' || text[i] == '\r') {
+            end = i;
+            break;
+        }
+        i = i + 1;
+    }
+
+    let w = str_to_lower(wanted);
+    let mut wi = -1;
+    if (w == "off") { wi = 0; }
+    else if (w == "minimal") { wi = 1; }
+    else if (w == "low") { wi = 2; }
+    else if (w == "medium") { wi = 3; }
+    else if (w == "high") { wi = 4; }
+    else if (w == "xhigh") { wi = 5; }
+    else if (w == "max") { wi = 6; }
+    if (wi < 0) { return ""; }
+
+    let mut best = -1;
+    let mut best_d = 100;
+    i = start;
+    while (i < end) {
+        // commas, bars, whitespace and quotes separate the items
+        while (i < end) {
+            let c = text[i];
+            let sep = c == ',' || c == '|' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 39 || c == 34;
+            if (!sep) { break; }
+            i = i + 1;
+        }
+        if (i >= end) { break; }
+        let tok_at = i;
+        while (i < end) {
+            let c = text[i];
+            let sep = c == ',' || c == '|' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 39 || c == 34;
+            if (sep) { break; }
+            i = i + 1;
+        }
+        let tok = substr(text, tok_at, i);
+        let mut idx = -1;
+        if (tok == "off") { idx = 0; }
+        else if (tok == "minimal") { idx = 1; }
+        else if (tok == "low") { idx = 2; }
+        else if (tok == "medium") { idx = 3; }
+        else if (tok == "high") { idx = 4; }
+        else if (tok == "xhigh") { idx = 5; }
+        else if (tok == "max") { idx = 6; }
+        if (idx >= 0 && idx != wi) {
+            let mut d = idx - wi;
+            if (d < 0) { d = -d; }
+            // equally near goes to the higher effort
+            if (best < 0 || d < best_d || (d == best_d && idx > best)) {
+                best = idx;
+                best_d = d;
+            }
+        }
+    }
+    if (best == 0) { return "off"; }
+    if (best == 1) { return "minimal"; }
+    if (best == 2) { return "low"; }
+    if (best == 3) { return "medium"; }
+    if (best == 4) { return "high"; }
+    if (best == 5) { return "xhigh"; }
+    if (best == 6) { return "max"; }
+    return "";
+}

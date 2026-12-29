@@ -1,0 +1,29 @@
+// Picking a fallback effort when a worker's program rejects one.
+import "../../src/effort.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+
+fn main() -> int {
+    print("the example: " + effort_instead("Unknown effort \"medium\". Supported: off, low, high, max.", "medium"));
+    print("nearest without a tie: " + effort_instead("Invalid effort \"max\". Must be one of: off, low, medium.", "max"));
+    print("rule 1: no keyword: " + effort_instead("Effort \"medium\" is bad. Supported: low, high.", "medium"));
+    print("rule 1: no list phrase: " + effort_instead("Unknown effort \"medium\". Try low or high.", "medium"));
+    print("rule 1: any case: " + effort_instead("INVALID EFFORT \"MEDIUM\". MUST BE ONE OF: LOW, HIGH.", "medium"));
+    print("rule 1: supported values: " + effort_instead("unknown effort \"low\". supported values: high | max", "low"));
+    print("rule 2: full stop ends the list: " + effort_instead("Unknown effort \"high\". Supported: low or high. medium", "high"));
+    print("rule 2: line break ends the list: " + effort_instead("Unknown effort \"xhigh\". Supported: off, low\nmax", "xhigh"));
+    print("rule 2: unknown items ignored: " + effort_instead("Unknown effort \"x\". Supported: turbo, low, mediumish.", "medium"));
+    print("rule 2: spaces: " + effort_instead("Unknown effort \"x\". Supported: low high", "medium"));
+    print("rule 2: quotes and or: " + effort_instead("unknown effort \"medium\". supported: 'off' or \"low\" or 'HIGH'", "medium"));
+    print("rule 3: nearer low: " + effort_instead("Unknown effort \"medium\". Supported: off, low, max.", "medium"));
+    print("rule 4: wanted not in the order: " + effort_instead("Unknown effort \"medium\". Supported: low, high.", "turbo"));
+    print("rule 4: wanted empty: " + effort_instead("Unknown effort \"medium\". Supported: low, high.", ""));
+    print("rule 5: only wanted listed: " + effort_instead("Unknown effort \"low\". Supported: low.", "low"));
+    print("rule 5: never wanted: " + effort_instead("Unknown effort \"high\". Supported: off, low, high, max.", "high"));
+    print("empty message: '" + effort_instead("", "medium") + "'");
+    print("one item: " + effort_instead("Unknown effort \"medium\". Supported: low.", "medium"));
+    print("upper case: " + effort_instead("UNKNOWN EFFORT \"MEDIUM\". SUPPORTED: LOW, HIGH.", "MEDIUM"));
+    print("names efforts, not unknown: '" + effort_instead("You chose effort high. Supported: low, medium.", "high") + "'");
+    let long = "Unknown effort \"medium\". Supported: off, high." + str_repeat("x", 100000);
+    print("100,000 chars after the list: " + effort_instead(long, "medium"));
+    return 0;
+}
