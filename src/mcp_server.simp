@@ -72,11 +72,11 @@ fn mcp_tools_list() -> list McpTool {
             prop("effort", "string", "reasoning effort, e.g. low, medium, high"), "\"name\"")));
     push(t, mcp_tool("worker_remove", "Remove a worker. Its sandbox stays unless purge is true, and only sandboxes agentNet made can be purged.",
         schema(prop("name", "string", "worker name") + "," + prop("purge", "boolean", "also delete the sandbox"), "\"name\"")));
-    push(t, mcp_tool("task_create", "Queue a task: a worker gets a fresh clone of the repo at the base commit, does the instructions, and its changes come back as a diff that agentNet checks with the test command. Or give it a question with research true: the worker answers from the web with claims, urls and quotes, and agentNet checks that each quote is on its page.",
+    push(t, mcp_tool("task_create", "Queue a task. Code is always written on a shared branch: with a repo, the task joins the project that's being worked on there, or starts one, and what the worker hands in is tested and merged on that branch, never in the owner's repo. For several pieces, start the project yourself (project_new) and name it here. Or give it a question with research true: the worker answers from the web with claims, urls and quotes, and agentNet checks that each quote is on its page.",
         schema(prop("instructions", "string", "what to do, written for the worker") + "," +
             prop("repo", "string", "path of a git repository on this Mac; needed unless research is true") + "," +
             prop("research", "boolean", "true for a question to answer from the web; it takes no repo, base or test") + "," +
-            prop("base", "string", "commit, branch or tag to start from; HEAD if left out") + "," +
+            prop("base", "string", "commit, branch or tag to start from; HEAD if left out. With one that differs, the task doesn't join a project that's under way") + "," +
             prop("test", "string", "command run at the repo root to check the work, e.g. make test") + "," +
             prop("route", "string", "the kind of task, one of the routes worker_list shows: it picks the model, the effort and maybe the worker, unless given here") + "," +
             prop("worker", "string", "a specific worker; any free Command Code worker if left out (a claude worker only gets the tasks that name it)") + "," +
@@ -223,7 +223,7 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let (title, hti) = a_str(call.args, "title");
         let (after, haf) = a_str(call.args, "after");
         if (!hi || (!hr && !research && !hp)) { return "task_create needs instructions, and a repo, a project or research: true", true; }
-        if (!hp && (hti || haf)) { return "title and after are for pieces of a project. Nothing was queued.", true; }
+        if (research && (hti || haf)) { return "title and after are for pieces of a project. Nothing was queued.", true; }
         let (base, hb) = a_str(call.args, "base");
         let (test_in, ht) = a_str(call.args, "test");
         let mut repo = repo_in;
@@ -249,6 +249,20 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             let (pid, pmsg, qpe) = queue_piece(db, p.id, title, ids, ins, p.repo, p.base, test, route, worker, model, effort);
             if (qpe != ok) { return qpe.msg, true; }
             return pmsg + ensure_service(db, dir) + "\nTo hear when it needs you, run this in the background: agentNet wait " + str(pid), false;
+        }
+        if (!research) {
+            let (p, joined, pe) = project_for(db, dir, repo, base);
+            if (pe != ok) { return pe.msg, true; }
+            let (ids, ae) = after_ids(db, p.id, after);
+            if (ae != ok) { return ae.msg, true; }
+            let (pid, pmsg, qpe) = queue_piece(db, p.id, title, ids, ins, p.repo, p.base, test, route, worker, model, effort);
+            if (qpe != ok) {
+                // a project made for a task that wasn't queued helps nobody
+                if (len(tasks_of(db, p.id)) == 0) { let _d = project_drop(db, dir, p.id); }
+                return qpe.msg, true;
+            }
+            return pmsg + "\n" + joined + "; project_diff " + p.name + " gives what's finished." + ensure_service(db, dir) +
+                "\nTo hear when it needs you, run this in the background: agentNet wait " + str(pid), false;
         }
         let (id, msg, qe) = queue_task(db, ins, repo, base, test, route, worker, model, effort);
         if (qe != ok) { return qe.msg, true; }

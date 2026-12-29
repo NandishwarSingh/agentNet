@@ -27,7 +27,13 @@ extern fn lseek(fd: i32, to: i64, from: i32) -> i64;
 
 fn mail_dir(dir: str, id: int) -> str { return task_dir(dir, id) + "/mail"; }
 
-fn project_dir(dir: str, id: int) -> str { return dir + "/projects/" + str(id); }
+// By its real path: a sandbox knows a folder by that one only, and the state
+// folder may be reached through a link (/var is one).
+fn project_dir(dir: str, id: int) -> str {
+    let (real, e) = real_path(dir);
+    if (e != ok) { return dir + "/projects/" + str(id); }
+    return real + "/projects/" + str(id);
+}
 fn team_repo(dir: str, id: int) -> str { return project_dir(dir, id) + "/team.git"; }
 
 // Read a file a worker may have put there: never through a link, never

@@ -558,7 +558,7 @@ fn hold(db: Db, dir: str, x: Line, why: str) {
 // part is what the run's end collected (changes.diff).
 fn last_parts(db: Db, dir: str) {
     let (st, pe) = db_prepare(db, "SELECT " + task_cols() + " FROM tasks t WHERE project_id > 0 AND state = 'done' AND verify = '' AND NOT EXISTS " +
-        "(SELECT 1 FROM landings l WHERE l.task_id = t.id AND (l.state IN ('waiting', 'checking') OR (l.last = 1 AND l.at >= t.finished_at AND l.state IN ('held', 'landed')))) ORDER BY id");
+        "(SELECT 1 FROM landings l WHERE l.task_id = t.id AND (l.state IN ('waiting', 'checking', 'held') OR (l.last = 1 AND l.at >= t.finished_at AND l.state = 'landed'))) ORDER BY id");
     if (pe != ok) { return; }
     let mut due = list Task;
     while (true) {

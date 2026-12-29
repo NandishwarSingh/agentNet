@@ -9,16 +9,18 @@ Claude Code, then reviews and merges what they send back. After
 A session that hands out work is called the boss here, though it's more of a
 coworker who runs as you, outside the sandboxes, and speaks for the rest. It
 reaches agentNet through MCP tools, and the workers' programs run headless, so
-nothing types into terminals or reads screens. Every task gets a fresh clone of
-the repo at a fixed commit, the worker's changes come back as a diff, and
-agentNet runs the task's test command on that diff in a separate sandbox before
-the boss looks at it. A task can also be a question to answer from the web:
-then agentNet opens each page the worker names and looks for the words it
-quoted. When the pieces touch each other, the workers share a branch instead,
-and each is shown the others' changes while it works
-([projects](#build-something-together)). The boss hears about a task only when its check has a verdict, it
-failed outright or its worker has a question, so it never checks in on a timer.
-agentNet is written in
+nothing types into terminals or reads screens. Each worker has its own copy of
+the code, what it finishes comes back as a diff, and agentNet runs the task's
+test command on that diff in a separate sandbox before the boss looks at it. A
+task can also be a question to answer from the web: then agentNet opens each
+page the worker names and looks for the words it quoted. Code that a session
+hands out is always written on a shared branch, where each worker is shown the
+others' changes while it works ([projects](#build-something-together)). Three
+workers finished a library that way in 16 minutes with all 1,229 tests
+passing; on separate copies their pieces didn't fit together
+([BENCHMARKS.md](BENCHMARKS.md), one run each). The boss hears about a task
+only when its check has a verdict, it failed outright or its worker has a
+question, so it never checks in on a timer. agentNet is written in
 [Simple](https://github.com/NandishwarSingh/simple-lang), a small compiled
 language; the build fetches its compiler at a pinned commit.
 
@@ -201,7 +203,7 @@ Have a worker make ./build.sh --clean delete the build folder before building. C
 It queues the piece with `task_create`, runs `agentNet wait 1` in the
 background and goes on with its own part. When the wait ends with "task 1
 passed its check", Claude Code picks that up by itself. It reads the diff, the
-test output and the worker's summary with `task_result`, applies the diff with
+test output and the worker's summary, applies the diff with
 `git apply` and commits it the way the repo does. When a check fails, it sends
 the task back with specific feedback through `task_answer`. When a worker asks
 something that's yours to decide, it asks you. These steps are in

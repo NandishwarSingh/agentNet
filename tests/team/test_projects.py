@@ -330,6 +330,44 @@ class Projects(unittest.TestCase):
         with open(path) as f:
             self.assertIn("+++ b/setup.py", f.read())
 
+    def test_a_sessions_tasks_share_a_branch_without_asking_for_it(self):
+        n = self.net("w1", "w2")
+        n.script("w1", "one", read("helper.py"), touch("ready"), wait_for("go"),
+                 write("cart.py", "from helper import extra\n", retry=True), say("the cart"))
+        n.script("w2", "two", edit("helper.py", "spare", "extra"), say("renamed spare"))
+        text, bad = n.tool("task_create", instructions="script:one", repo=n.repo, worker="w1", test="test -f cart.py")
+        self.assertFalse(bad, text)
+        self.assertIn("on a shared branch of its own, the project repo;", text)
+        text, bad = n.tool("task_create", instructions="script:two", repo=n.repo, worker="w2")
+        self.assertIn("It joins the project repo,", text)
+        n.up()
+        n.wait("the first to read", lambda: n.reached("w1", "ready"))
+        n.finished(2)
+        n.signal("w1", "go")
+        n.finished(1)
+        self.assertIn("extra", n.seen("w1", "denied")[0]["reason"])
+        self.assertTrue(n.verdict(1).startswith("passed"), n.verdict(1))
+        # that's over, so the next one starts afresh from the owner's repo
+        self.assertIn("the project repo-2;", n.tool("task_create", instructions="x", repo=n.repo, worker="w1")[0])
+        # and one that's refused leaves no project behind
+        self.assertTrue(n.tool("task_create", instructions="x", repo=n.repo, base="HEAD~7")[1])
+        n.cli("cancel", 3)
+        self.assertTrue(n.tool("task_create", instructions="x", repo=n.repo, worker="nobody")[1])
+        self.assertEqual(n.one("SELECT count(*) FROM projects"), 2)
+
+    def test_what_is_held_is_asked_about_once(self):
+        n = self.net("w1")
+        n.project("--test", TEST)
+        n.script("w1", "one", write("setup.py", "2\n"), shell("agentNet land 'the setup'"), say("done"))
+        a = n.piece("one")
+        n.up()
+        n.wait("the run to end", lambda: n.state(a) == "done")
+        n.wait("the part to be held", lambda: n.one("SELECT count(*) FROM landings WHERE state = 'held'") == 1)
+        n.cli("landing", 1, "let-in")
+        n.finished(a)
+        self.assertEqual(n.one("SELECT count(*) FROM events WHERE kind = 'held'"), 1)
+        self.assertTrue(n.verdict(a).startswith("passed"), n.verdict(a))
+
     def test_an_effort_the_model_does_not_take_is_changed(self):
         n = self.net("w1")
         box = os.path.join(n.boxes["w1"], ".local", "bin", "command-code")

@@ -52,8 +52,7 @@ fn project_new(db: Db, dir: str, p_in: Project, base: str) -> (str, error) {
     let _c = db_exec(db, "UPDATE projects SET state = 'making' WHERE id = " + str(id));
     let te = team_make(dir, id, real, sha);
     if (te != ok) {
-        let _d = db_exec(db, "DELETE FROM projects WHERE id = " + str(id));
-        let _r = remove_tree(project_dir(dir, id));
+        let _d = project_drop(db, dir, id);
         return "", te;
     }
     let oe = db_exec(db, "UPDATE projects SET state = 'open' WHERE id = " + str(id));
@@ -61,6 +60,62 @@ fn project_new(db: Db, dir: str, p_in: Project, base: str) -> (str, error) {
     let mut msg = "project " + p.name + " on " + real + " at " + substr(sha, 0, 12) + ". The work happens in agentNet's own copy; your repository isn't touched.";
     if (p.setup_cmd != "" || p.test_cmd != "") { msg = msg + "\nIts tasks start once a copy is set up and its test has been tried."; }
     return msg, ok;
+}
+
+// Take back a project that was only just made.
+fn project_drop(db: Db, dir: str, id: int) -> error {
+    let e = db_exec(db, "DELETE FROM projects WHERE id = " + str(id));
+    if (e != ok) { return e; }
+    return remove_tree(project_dir(dir, id));
+}
+
+// The project a session's task on a repo goes to: code is always written on a
+// shared branch, so that workers in one repo see each other's changes. The
+// newest project that's still being worked on there is joined, unless the
+// task names another commit to start from; otherwise one is started.
+fn project_for(db: Db, dir: str, repo: str, base: str) -> (Project, str, error) {
+    let (real, re) = real_path(repo);
+    if (re != ok || !is_dir(real + "/.git")) { return project_none(), "", fail(repo + " isn't a git repository"); }
+    let mut sha = "";
+    if (base != "") {
+        let (c, ge) = git_commit(real, base);
+        if (ge != ok) { return project_none(), "", ge; }
+        sha = c;
+    }
+    let ps = projects_by(db, "WHERE state = 'open' ORDER BY id DESC");
+    for (i in 0..len(ps)) {
+        if (ps[i].repo != real || (sha != "" && sha != ps[i].base)) { continue; }
+        let ts = tasks_of(db, ps[i].id);
+        for (k in 0..len(ts)) {
+            let t = ts[k];
+            if (t.state == "queued" || t.state == "running" || t.state == "needs-input" || (t.state == "done" && t.verify == "")) {
+                return ps[i], "It joins the project " + ps[i].name + ", which is being worked on in this repo", ok;
+            }
+        }
+    }
+    let mut stem = "";
+    let whole = str_to_lower(substr(real, len(parent_dir(real)) + 1, len(real)));
+    for (i in 0..len(whole)) {
+        let c = whole[i];
+        if (len(stem) < 24 && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || (c == '.' && stem != ""))) { stem = stem + substr(whole, i, i + 1); }
+    }
+    if (stem == "") { stem = "project"; }
+    let mut name = stem;
+    let mut n = 2;
+    while (true) {
+        let (_o, taken) = project_named(db, name);
+        if (!taken) { break; }
+        name = stem + "-" + str(n);
+        n = n + 1;
+    }
+    let mut p = project_none();
+    p.name = name;
+    p.repo = real;
+    p.goal = "The work on " + stem + " that's described in the pieces.";
+    let (_msg, e) = project_new(db, dir, p, base);
+    if (e != ok) { return project_none(), "", e; }
+    let (made, _f) = project_named(db, name);
+    return made, "It's on a shared branch of its own, the project " + name, ok;
 }
 
 // "12, 13" as task ids of this project.
