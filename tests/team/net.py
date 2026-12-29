@@ -29,7 +29,7 @@ def git(folder, *args):
 
 
 class Net:
-    def __init__(self, workers, files=None, **env):
+    def __init__(self, workers, files=None, claude=(), **env):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="agentnet-team."))
         self.home = os.path.join(self.root, "state")
         self.repo = os.path.join(self.root, "repo")
@@ -41,6 +41,15 @@ class Net:
             self.boxes[name] = box
             os.makedirs(os.path.join(box, "scripts"))
             shutil.copy(FAKE, os.path.join(box, ".local", "bin", "command-code"))
+        for name in claude:
+            # Claude Code is found on the owner's PATH, not in the worker's home
+            tools = os.path.join(self.root, "tools")
+            os.makedirs(tools, exist_ok=True)
+            shutil.copy(FAKE, os.path.join(tools, "claude"))
+            self.env["PATH"] = tools + ":" + self.env["PATH"]
+            self.cli("add", name, "--kind", "claude", "--no-login")
+            self.boxes[name] = os.path.join(self.home, "boxes", name)
+            os.makedirs(os.path.join(self.boxes[name], "scripts"))
         self.sql("UPDATE workers SET state = 'ready'")
         os.makedirs(self.repo)
         git(self.repo, "init", "-q", "-b", "main")
@@ -103,6 +112,17 @@ class Net:
 
     def reached(self, worker, name):
         return os.path.exists(os.path.join(self.boxes[worker], name))
+
+    def tool(self, tool_name, **args):
+        """One call of an MCP tool: its text, and whether it's an error."""
+        lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                      "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": args}}]
+        r = subprocess.run([AGENTNET, "mcp"], input="".join(json.dumps(x) + "\n" for x in lines), env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        answer = json.loads(r.stdout.strip().split("\n")[-1])
+        return answer["result"]["content"][0]["text"], answer["result"]["isError"]
 
     def project(self, *options, name="shop", goal="a shop that works"):
         return self.cli("project", "new", name, "--repo", self.repo, *options, goal)

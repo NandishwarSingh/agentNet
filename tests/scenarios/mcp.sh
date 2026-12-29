@@ -36,7 +36,7 @@ r = call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "cl
 check("initialize names agentNet", r["result"]["serverInfo"]["name"] == "agentNet", r)
 p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"); p.stdin.flush()
 names = [t["name"] for t in call("tools/list")["result"]["tools"]]
-check("nine tools", sorted(names) == sorted(["worker_list", "worker_add", "worker_remove", "task_create", "task_list", "task_status", "task_result", "task_cancel", "task_answer"]), names)
+check("fourteen tools", sorted(names) == sorted(["project_new", "project_status", "project_decide", "project_diff", "landing_decide", "worker_list", "worker_add", "worker_remove", "task_create", "task_list", "task_status", "task_result", "task_cancel", "task_answer"]), names)
 e, t = tool("worker_list"); check("no workers at first", t == "no workers", t)
 e, t = tool("worker_add", name="w1", model="deepseek/deepseek-v4.1-flash")
 check("worker_add makes a worker that needs a login", e is False and "needs a Command Code login" in t, t)

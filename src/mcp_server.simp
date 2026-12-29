@@ -24,6 +24,10 @@ import "workspace.simp";
 import "facts.simp";
 import "service.simp";
 import "../build/gen/profiles.simp";
+import "project_cmds.simp";
+import "brain.simp";
+import "mail.simp";
+import "team.simp";
 
 fn a_str(args: str, key: str) -> (str, bool) {
     let (nodes, root, e) = json_parse(args);
@@ -77,15 +81,35 @@ fn mcp_tools_list() -> list McpTool {
             prop("route", "string", "the kind of task, one of the routes worker_list shows: it picks the model, the effort and maybe the worker, unless given here") + "," +
             prop("worker", "string", "a specific worker; any free Command Code worker if left out (a claude worker only gets the tasks that name it)") + "," +
             prop("model", "string", "model for this task, overriding the worker's; a claude worker takes opus, sonnet, haiku or a full model id") + "," +
-            prop("effort", "string", "reasoning effort for this task, overriding the worker's"), "\"instructions\"")));
+            prop("effort", "string", "reasoning effort for this task, overriding the worker's") + "," +
+            prop("project", "string", "make it a piece of this project (project_new): the worker starts from the team's newest work, sees what the others finish while it works, and what it hands in is checked and merged. No repo or base then") + "," +
+            prop("title", "string", "the piece's name, a few words the other workers will know it by") + "," +
+            prop("after", "string", "ids of pieces that must be finished first, e.g. \"12, 13\""), "\"instructions\"")));
     push(t, mcp_tool("task_list", "List tasks, oldest first, optionally only those in one state (queued, running, done, failed, needs-input, cancelled).",
         schema(prop("state", "string", "only tasks in this state"), "")));
     push(t, mcp_tool("task_status", "One task's state, worker, check verdict and the start of its result.", schema(prop("id", "integer", "task id"), "\"id\"")));
     push(t, mcp_tool("task_result", "Everything about a finished task: the worker's summary, the check verdict with test output, the diff and the events.",
         schema(prop("id", "integer", "task id"), "\"id\"")));
     push(t, mcp_tool("task_cancel", "Cancel a task that isn't finished.", schema(prop("id", "integer", "task id"), "\"id\"")));
-    push(t, mcp_tool("task_answer", "Answer a task that needs input, or send a failed or done task back with feedback. If its worker is still around, the task goes back to that worker and continues the same conversation; otherwise any worker continues from its changes so far.",
+    push(t, mcp_tool("task_answer", "Answer a task that needs input or asked something while it works, tell a running task something (it hears before it writes anything else), or send a failed or done task back with feedback. If its worker is still around, the task goes back to that worker and continues the same conversation; otherwise any worker continues from its changes so far.",
         schema(prop("id", "integer", "task id") + "," + prop("text", "string", "the answer or feedback for the worker"), "\"id\",\"text\"")));
+    push(t, mcp_tool("project_new", "Start a project: work that several workers build together on one branch of agentNet's own, not in the owner's repo. Then queue its pieces with task_create and the project's name.",
+        schema(prop("name", "string", "a short name: letters, digits, dot, dash, underscore") + "," +
+            prop("repo", "string", "path of a git repository on this Mac") + "," +
+            prop("goal", "string", "what should be true when it's done, in a sentence or a few; every worker reads it") + "," +
+            prop("test", "string", "command every part must pass before the others get it, e.g. make test; quick is better") + "," +
+            prop("setup", "string", "command that makes a fresh copy ready, e.g. pnpm install; run once and copied to every worker") + "," +
+            prop("base", "string", "commit, branch or tag to start from; HEAD if left out"), "\"name\",\"repo\",\"goal\"")));
+    push(t, mcp_tool("project_status", "One project on a page: its pieces and who does them, open questions, what is settled and learned, and the parts that landed, were refused or are held. Without a name, the list of projects.",
+        schema(prop("name", "string", "the project"), "")));
+    push(t, mcp_tool("project_decide", "Settle something for everybody on a project: names, formats, who owns what. Running workers hear it before they write anything else, later ones start with it. The same topic again replaces what was said.",
+        schema(prop("name", "string", "the project") + "," + prop("topic", "string", "what it's about, a few words") + "," +
+            prop("text", "string", "what is settled") + "," + prop("why", "string", "the reason, if it helps them apply it"), "\"name\",\"topic\",\"text\"")));
+    push(t, mcp_tool("project_diff", "Everything a project has made so far, as one diff file to read and apply to the owner's repo, with the list of parts.",
+        schema(prop("name", "string", "the project"), "\"name\"")));
+    push(t, mcp_tool("landing_decide", "A part is held for you when it brings in something that can run by itself or reach logins, or its check couldn't run. Read its diff first, then let it go on, or turn it down and say why.",
+        schema(prop("id", "integer", "landing id") + "," + prop("let_in", "boolean", "true to let it go on") + "," +
+            prop("why", "string", "what the worker should do instead, when it's turned down"), "\"id\",\"let_in\"")));
     return t;
 }
 
@@ -195,7 +219,11 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let (ins, hi) = a_str(call.args, "instructions");
         let (repo_in, hr) = a_str(call.args, "repo");
         let research = a_bool(call.args, "research");
-        if (!hi || (!hr && !research)) { return "task_create needs instructions, and a repo or research: true", true; }
+        let (project, hp) = a_str(call.args, "project");
+        let (title, hti) = a_str(call.args, "title");
+        let (after, haf) = a_str(call.args, "after");
+        if (!hi || (!hr && !research && !hp)) { return "task_create needs instructions, and a repo, a project or research: true", true; }
+        if (!hp && (hti || haf)) { return "title and after are for pieces of a project. Nothing was queued.", true; }
         let (base, hb) = a_str(call.args, "base");
         let (test_in, ht) = a_str(call.args, "test");
         let mut repo = repo_in;
@@ -211,6 +239,17 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         let (worker, _hw) = a_str(call.args, "worker");
         let (model, _hm) = a_str(call.args, "model");
         let (effort, _he) = a_str(call.args, "effort");
+        if (hp) {
+            if (hr || hb || research) { return "a piece of a project starts from the project's own copy: leave out repo, base and research", true; }
+            let (p, pe) = project_find(db, project);
+            if (pe != ok) { return pe.msg, true; }
+            if (p.state != "open") { return "the project " + p.name + " is " + p.state, true; }
+            let (ids, ae) = after_ids(db, p.id, after);
+            if (ae != ok) { return ae.msg, true; }
+            let (pid, pmsg, qpe) = queue_piece(db, p.id, title, ids, ins, p.repo, p.base, test, route, worker, model, effort);
+            if (qpe != ok) { return qpe.msg, true; }
+            return pmsg + ensure_service(db, dir) + "\nTo hear when it needs you, run this in the background: agentNet wait " + str(pid), false;
+        }
         let (id, msg, qe) = queue_task(db, ins, repo, base, test, route, worker, model, effort);
         if (qe != ok) { return qe.msg, true; }
         return msg + ensure_service(db, dir) + "\nTo hear when it needs you, run this in the background: agentNet wait " + str(id), false;
@@ -230,6 +269,10 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             push(lines, str(t.id) + " " + t.state + " on " + w + ", check: " + v + ": " + one_line(t.instructions, 80));
         }
         return str_join(lines, "\n"), false;
+    }
+    if (str_starts_with(tool, "project_") || tool == "landing_decide") {
+        let (text, bad_call) = mcp_project(db, dir, call);
+        return text, bad_call;
     }
     let (id, hid) = a_int(call.args, "id");
     if (!hid) { return tool + " needs a task id", true; }
@@ -263,6 +306,13 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             out = out + "The worker stopped to ask something. Answer with task_answer; ask the owner first if it's theirs to decide.\n" +
                 untrusted("the worker's question", question_in(t.result)) + "\n";
         } else if (t.result != "") { out = out + untrusted("the worker's summary", t.result) + "\n"; }
+        if (t.project_id > 0) {
+            let ls = landings_by(db, "WHERE task_id = " + str(t.id) + " ORDER BY id");
+            let mut parts = list str;
+            for (i in 0..len(ls)) { push(parts, landing_line(ls[i], 0) + "\n    its diff: " + landing_diff_path(dir, ls[i])); }
+            if (len(parts) > 0) { out = out + untrusted("the parts it handed in", str_join(parts, "\n")) + "\n"; }
+            out = out + "What passed is on the team's branch already. The diff below is only what the last run still had; project_diff gives everything.\n";
+        }
         if (answered) { out = out + "answer file, as a diff: " + t.diff_path + "\n"; }
         else if (t.diff_path != "") {
             let (d, de) = read_file(t.diff_path);
@@ -270,7 +320,7 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
             else if (len(d) == 0) { out = out + "diff: no changes\n"; }
             else if (len(d) > 100000) { out = out + untrusted("diff (first 100000 bytes of " + str(len(d)) + "; all of it is in " + t.diff_path + ")", substr(d, 0, 100000)) + "\n"; }
             else { out = out + untrusted("diff", d) + "\n"; }
-            if (de == ok && len(d) > 0) { out = out + "diff file: " + t.diff_path + " (git apply it in the repo to merge the work)\n"; }
+            if (de == ok && len(d) > 0 && t.project_id == 0) { out = out + "diff file: " + t.diff_path + " (git apply it in the repo to merge the work)\n"; }
         }
         let (st, pe) = db_prepare(db, "SELECT at, kind, worker, detail FROM events WHERE task_id = ? ORDER BY id");
         if (pe == ok) {
@@ -299,6 +349,60 @@ fn mcp_do(db: Db, dir: str, call: McpCall) -> (str, bool) {
         return msg + ensure_service(db, dir), false;
     }
     return "unknown tool " + tool, true;
+}
+
+fn mcp_project(db: Db, dir: str, call: McpCall) -> (str, bool) {
+    if (call.tool == "landing_decide") {
+        let (id, hid) = a_int(call.args, "id");
+        if (!hid || !str_contains(call.args, "let_in")) { return "landing_decide needs an id, and let_in true or false", true; }
+        let yes = a_bool(call.args, "let_in");
+        let (why, _hw) = a_str(call.args, "why");
+        let (msg, e) = landing_decide(db, dir, id, yes, why);
+        if (e != ok) { return e.msg, true; }
+        return msg, false;
+    }
+    let (name, hn) = a_str(call.args, "name");
+    if (call.tool == "project_new") {
+        let mut p = project_none();
+        p.name = name;
+        let (repo, _r) = a_str(call.args, "repo");
+        let (goal, _g) = a_str(call.args, "goal");
+        let (test, _t) = a_str(call.args, "test");
+        let (setup, _s) = a_str(call.args, "setup");
+        let (base, _b) = a_str(call.args, "base");
+        p.repo = repo;
+        p.goal = goal;
+        p.test_cmd = test;
+        p.setup_cmd = setup;
+        let (msg, e) = project_new(db, dir, p, base);
+        if (e != ok) { return e.msg, true; }
+        return msg + ensure_service(db, dir), false;
+    }
+    if (call.tool == "project_status" && !hn) {
+        let ps = projects_by(db, "ORDER BY id");
+        if (len(ps) == 0) { return "no projects yet", false; }
+        let mut lines = list str;
+        for (i in 0..len(ps)) { push(lines, ps[i].name + " (" + ps[i].state + "): " + plain_line(ps[i].goal, 200)); }
+        return str_join(lines, "\n"), false;
+    }
+    let (p, fe) = project_find(db, name);
+    if (fe != ok) { return fe.msg, true; }
+    if (call.tool == "project_status") { return untrusted("the project; titles, questions, lessons and parts are the workers' words", project_text(db, dir, p)), false; }
+    if (call.tool == "project_decide") {
+        let (topic, ht) = a_str(call.args, "topic");
+        let (text, hx) = a_str(call.args, "text");
+        let (why, _hw) = a_str(call.args, "why");
+        if (!ht || !hx) { return "project_decide needs a topic and a text", true; }
+        let (msg, e) = project_decide(db, dir, p, topic, text, why);
+        if (e != ok) { return e.msg, true; }
+        return msg, false;
+    }
+    if (call.tool == "project_diff") {
+        let (path, text, e) = project_diff_text(dir, p);
+        if (e != ok) { return e.msg, true; }
+        return untrusted("the parts, and the files they change", text) + "\ndiff file: " + path + " (made against " + substr(p.base, 0, 12) + "; read it, then git apply --3way it in " + p.repo + ")", false;
+    }
+    return "unknown tool " + call.tool, true;
 }
 
 // A queued task needs the service: start it if it isn't running. Returns

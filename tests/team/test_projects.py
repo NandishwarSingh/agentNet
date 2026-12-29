@@ -233,6 +233,80 @@ class Projects(unittest.TestCase):
         n.finished(a)
         self.assertTrue(n.verdict(a).startswith("passed"), n.verdict(a))
 
+    def test_a_claude_code_worker_hears_it_too(self):
+        n = self.net("w1", claude=("c1",))
+        n.project("--test", TEST)
+        n.script("w1", "rename", write("helper.py", HELPER.replace("spare", "extra")), say("renamed spare"))
+        n.script("c1", "use", read("helper.py"), touch("read"), wait_for("go"),
+                 write("shop.py", "from helper import spare\n", retry=True), say("done"))
+        b = n.piece("use", "--worker", "c1", "--title", "The shop")
+        n.up()
+        n.wait("c1 to read the helper", lambda: n.reached("c1", "read"))
+        a = n.piece("rename", "--worker", "w1", "--title", "Clear names")
+        n.finished(a)
+        n.signal("c1", "go")
+        n.finished(b)
+        self.assertIn("+def extra():", n.seen("c1", "denied")[0]["reason"])
+        self.assertTrue(n.verdict(b).startswith("passed"), n.verdict(b))
+
+    def test_a_task_sent_back_after_it_landed_lands_again(self):
+        n = self.net("w1")
+        n.project("--test", TEST)
+        n.script("w1", "one", write("one.py", "1\n"), say("one"))
+        n.script("w1", "resume", write("one.py", "1\n2\n"), say("two as well"))
+        a = n.piece("one", "--title", "Numbers")
+        n.up()
+        n.finished(a)
+        n.cli("answer", a, "Add the two as well.")
+        n.wait("it to land again", lambda: n.one("SELECT count(*) FROM landings WHERE state = 'landed'") == 2)
+        self.assertEqual(n.team("show", "team:one.py"), "1\n2")
+        self.assertIn("The boss read what you did", n.prompt("w1", "resume"))
+
+    def test_the_session_runs_a_project_with_its_tools(self):
+        n = self.net("w1")
+        text, bad = n.tool("project_new", name="shop", repo=n.repo, goal="a shop", test=TEST)
+        self.assertFalse(bad, text)
+        self.assertIn("your repository isn't touched", text)
+        self.assertTrue(n.tool("project_new", name="shop", repo=n.repo, goal="again")[1])
+        self.assertTrue(n.tool("task_create", instructions="x", project="nope")[1])
+        self.assertTrue(n.tool("task_create", instructions="x", project="shop", repo=n.repo)[1])
+        self.assertTrue(n.tool("task_create", instructions="x", project="shop", after="77")[1])
+        n.script("w1", "one", write("one.py", "1\n"), shell("agentNet land 'the first number, on its own'"), touch("ready"),
+                 wait_for("go"), write("setup.py", "2\n", retry=True), say("both"))
+        text, bad = n.tool("task_create", instructions="script:one", project="shop", title="Numbers")
+        self.assertFalse(bad, text)
+        n.up()
+        n.wait("the first part", lambda: n.one("SELECT count(*) FROM landings WHERE state = 'landed'") == 1)
+        self.assertIn("told before anything else", n.tool("project_decide", name="shop", topic="Digits", text="arabic")[0])
+        self.assertIn("project shop: 0 of 1 piece finished, 1 part landed\n  w1: Numbers, changing one.py", n.cli("status"))
+        n.signal("w1", "go")
+        n.wait("the last part to be held", lambda: n.one("SELECT count(*) FROM landings WHERE state = 'held'") == 1)
+        text = n.tool("project_status", name="shop")[0]
+        for part in ("a shop", "Digits: arabic", "2 held: Numbers", "the first number, on its own"):
+            self.assertIn(part, text)
+        self.assertIn("landing-2.diff", n.tool("task_result", id=1)[0])
+        self.assertFalse(n.tool("landing_decide", id=2, let_in=True)[1])
+        n.finished(1)
+        text = n.tool("project_diff", name="shop")[0]
+        path = text.split("diff file: ")[1].split(" (made")[0]
+        with open(path) as f:
+            self.assertIn("+++ b/setup.py", f.read())
+
+    def test_an_effort_the_model_does_not_take_is_changed(self):
+        n = self.net("w1")
+        box = os.path.join(n.boxes["w1"], ".local", "bin", "command-code")
+        os.rename(box, box + "-real")
+        with open(box, "w") as f:
+            f.write('#!/bin/sh\ncase "$*" in *medium*) echo "Unknown effort \\"medium\\". Supported: off, low, high, max." >&2; exit 1;; esac\n'
+                    'exec "$0-real" "$@"\n')
+        os.chmod(box, 0o755)
+        n.script("w1", "one", write("one.py", "1\n"), say("one"))
+        n.cli("task", "script:one", "--repo", n.repo, "--effort", "medium", "--test", "true")
+        n.up()
+        n.finished(1)
+        self.assertTrue(n.verdict(1).startswith("passed"), n.log())
+        self.assertIn("doesn't take effort medium here; using high", n.log())
+
     def test_the_service_can_be_stopped_in_the_middle(self):
         n = self.net("w1")
         n.project("--test", TEST)
