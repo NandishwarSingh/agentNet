@@ -232,6 +232,31 @@ class Projects(unittest.TestCase):
         # what the setup made isn't anybody's work
         self.assertEqual(n.team("ls-tree", "-r", "--name-only", "team").split("\n"), ["check.py", "helper.py", "one.py", "two.py"])
 
+    def test_a_setup_that_cannot_run_twice_starts_over(self):
+        n = self.net("w1", AGENTNET_WARM_MS="1")
+        n.project("--test", TEST, "--setup", "mkdir made; echo x > made/dep")
+        n.script("w1", "one", write("one.py", "1\n"))
+        a = n.piece("one")
+        n.up()
+        n.finished(a)
+        n.wait("the copy to be made again", lambda: n.one("SELECT warm FROM projects") > 1)
+        self.assertEqual(n.one("SELECT warm_error FROM projects"), "")
+
+    def test_a_setup_that_breaks_later_stops_nobody(self):
+        n = self.net("w1", AGENTNET_WARM_MS="1")
+        n.project("--test", TEST, "--setup", "test ! -f broken")
+        n.script("w1", "one", write("broken", "1\n"))
+        n.script("w1", "two", write("two.py", "2\n"), shell("rm broken"))
+        a = n.piece("one")
+        n.up()
+        n.finished(a)
+        n.wait("the setup to fail", lambda: n.one("SELECT warm_error FROM projects") != "")
+        self.assertIn("go on with the copy from then", n.one("SELECT detail FROM events WHERE kind = 'project' ORDER BY id DESC"))
+        b = n.piece("two")
+        n.finished(b)
+        self.assertTrue(n.verdict(b).startswith("passed"), n.verdict(b))
+        n.wait("the next copy to be fine", lambda: n.one("SELECT warm_error FROM projects") == "")
+
     def test_a_setup_that_fails_is_reported(self):
         n = self.net("w1")
         n.project("--test", TEST, "--setup", "echo no such package; exit 3")

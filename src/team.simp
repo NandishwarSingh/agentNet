@@ -186,8 +186,9 @@ fn warm_every_ms() -> int { return env_int("AGENTNET_WARM_MS", 900000); }
 
 // Does this project need its warm copy made, or made again?
 fn warm_due(p: Project) -> bool {
-    if (p.state != "open" || (p.setup_cmd == "" && p.test_cmd == "") || p.warm_error != "") { return false; }
-    if (p.warm == 0) { return true; }
+    if (p.state != "open" || (p.setup_cmd == "" && p.test_cmd == "")) { return false; }
+    if (p.warm == 0) { return p.warm_error == ""; }
+    // a later part can mend a setup that an earlier one broke
     return p.setup_cmd != "" && p.warm_tip != p.tip && unix_ms() - p.warm_at >= warm_every_ms();
 }
 
@@ -205,7 +206,11 @@ fn warm_start(dir: str, p: Project, port_lo: int) -> (Warm, error) {
     push(args, p.setup_cmd);
     // packages installed again land where they were, so an old copy's paths
     // are put right first (copy_script), and listed again after
-    let script = copy_script() + "if [ -n \"$7\" ]; then eval \"$7\"; fi; cd \"$1\"; " +
+    // Not every setup can run twice in one folder (uv venv refuses): then it
+    // runs once more, in a copy without anything of the old one.
+    let again = "{ [ -n \"$5\" ] || exit 1; echo 'agentNet: again, in an empty copy'; cd /; set -- \"$1\" \"$2\" \"$3\" \"$4\" \"\" \"$6\" \"$7\"; " +
+        copy_script() + "/bin/sh -ec \"$7\"; }";
+    let script = copy_script() + "if [ -n \"$7\" ]; then /bin/sh -ec \"$7\" || " + again + "; fi; cd \"$1\"; " +
         "{ /usr/bin/grep -rIlF --exclude-dir=.git -- \"$1\" . 2>/dev/null || true; } | head -n 20000 > \"$HOME/paths\"";
     let (j, je) = job_start(home, port_lo, "setup", copy_reads(dir, p), sh_cmd(script, args), 3600000);
     w.job = j;
@@ -238,7 +243,13 @@ fn warm_advance(db: Db, dir: str, w_in: Warm) -> (Warm, bool) {
         let mut why = "exit " + str(code);
         if (code == -1) { why = "over an hour"; }
         project_set(db, p.id, "warm_error", "setup failed (" + why + "): " + last_lines(output, 12));
-        let _e = event_add(db, "project", 0, "", "project " + p.name + ": its setup command failed, so its tasks wait: " + plain_line(last_lines(output, 2), 200));
+        let mut so = "so its tasks wait";
+        if (p.warm > 0) {
+            so = "with what has landed since the last time; its tasks go on with the copy from then";
+            project_set(db, p.id, "warm_tip", w.tip);
+            let _t = db_exec(db, "UPDATE projects SET warm_at = " + str(unix_ms()) + " WHERE id = " + str(p.id));
+        }
+        let _e = event_add(db, "project", 0, "", "project " + p.name + ": its setup command failed, " + so + ": " + plain_line(last_lines(output, 2), 200));
         let (cj, ce) = clear_start(w.home, w.port_lo);
         if (ce != ok) { return w, false; }
         w.stage = "clear";
@@ -258,6 +269,7 @@ fn warm_advance(db: Db, dir: str, w_in: Warm) -> (Warm, bool) {
     }
     let _u = db_exec(db, "UPDATE projects SET warm = " + str(w.n) + ", warm_at = " + str(unix_ms()) + " WHERE id = " + str(p.id));
     project_set(db, p.id, "warm_tip", w.tip);
+    project_set(db, p.id, "warm_error", "");
     let _s = append_file(dir + "/service.log", utc_iso(unix_ms()) + " project " + p.name + ": copy " + str(w.n) + " is ready\n");
     return w, false;
 }
