@@ -55,6 +55,9 @@ are `needs-login`, `paused` or being removed get nothing.
 yours and is kept apart from the state: a plan's limit that ends, a login or a
 restart of the service doesn't end it. Tasks pinned to the worker wait for it.
 
+A piece of a [project](projects.md) also waits for the project's setup, and for
+the tasks it was queued to come `--after`.
+
 ## The workspace
 
 The worker gets a fresh clone of the repo at the task's base commit, inside
@@ -299,6 +302,10 @@ failed or needs-input task back in the queue with the text attached:
 
 The old verdict is cleared and the check runs again on the new diff.
 
+A running task hears the text too, without stopping: it comes with the result
+of the worker's next step, or instead of its next write if that's sooner. A
+queued task can't be answered.
+
 The prompt tells workers to decide small things themselves and say what they
 chose. When a worker can't go on without a decision, it ends its run with a
 message starting with `QUESTION:`. Its changes so far are saved, the task goes
@@ -323,7 +330,7 @@ with `partial.diff` applied and the handoff note in its prompt.
 |---|---|
 | Runs at once | `max-workers`, 4 by default |
 | Turns per run | 100 |
-| One worker run | 30 minutes, continued once |
+| One worker run | 30 minutes, continued once; in a project, 20 minutes without a changed file and 4 hours in all |
 | Thinking without using a tool | 5 minutes to the boss's warning, 8 to a restart |
 | Making the workspace | 10 minutes |
 | Setting up the check | 10 minutes, and again for a second run |
@@ -346,6 +353,8 @@ with `partial.diff` applied and the handoff note in its prompt.
   tasks/<id>/           changes.diff, verify.log, events.ndjson; partial.diff and handoff.txt after a handoff
   research/             the empty repo research tasks start from
   verify/               a home for each check while it runs
+  projects/<id>/        a project's branch (team.git) and its set-up copies (warm/)
+  programs/             the copy of node Command Code runs on
   boss/mcp.json         the MCP config the boss starts with
   runs/                 event streams from agentNet run
 ```

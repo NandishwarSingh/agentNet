@@ -74,6 +74,7 @@ Those numbers are the baseline phase D is measured against.
 | C | A fleet that holds up | about 10 h | B | Chaos run: during a 5-task batch, remove a busy worker, add a new one, cut the network for 2 minutes and fake a quota hit; every task still ends done or failed with a reason, none lost and none run twice |
 | D | Mature and measured | about 8 h | C | A 10-task batch against the baseline above: boss input tokens per merged task at most half (10 million or less), zero check-ins that find nothing, and median time from done to verdict under 5 minutes |
 | E | A harness for any session | about 14 h | D | From a plain Claude Code session in any folder, a real question is answered by workers with every quote checked against its page, and the owner types no command |
+| F | One brain, many hands | about 30 h | E | Three workers build one linked thing on a shared branch with no conflict fixed by the boss, a planted change to a file a worker already read is caught 20 times out of 20 on both kinds of worker, and the same job is measured against separate copies and against one worker, whatever comes out |
 
 ## Where it stands on 2026-12-22
 
@@ -183,3 +184,22 @@ Exit: the gate above, with the measured numbers in D5's status.
 | E5 | A board of checked facts | Facts that passed and names already turned down are kept for a project and given to the next research task, which can't hand the same ones in again; a test covers it | 2 h | open | core | |
 
 Exit: a real question answered by workers from a plain Claude Code session, with every quote checked, and no command typed by the owner.
+
+## Phase F: One brain, many hands (about 30 h)
+
+Workers on one project share a branch, hear about each other's changes while
+they work, and have no fixed time limit. How it works: docs/projects.md.
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| F1 | A project and its page | A project has a goal, pieces, decisions and lessons; every worker starts with a page made for its piece, and a decision made later reaches the running ones; tests cover both | 4 h | doing | core | |
+| F2 | The hook around every tool | A change that touches what a worker read, changed or calls is merged into its copy and shown before its next write; anything else is merged in silence; tests against a real git repository | 6 h | doing | core | |
+| F3 | The landing line | Parts are merged, tested and landed one at a time, the branch moves only to a commit that was tested, and a part that fails goes back to its worker with the output | 5 h | doing | core | |
+| F4 | Set-up copies | The setup runs once, each worker and check starts from a copy of it, and a real project's first build takes under a minute | 3 h | doing | core | |
+| F5 | Long pieces | A run that stops getting anywhere hands over to a fresh one in the same copy, and one that never gets anywhere ends; no limit otherwise under 4 hours | 3 h | doing | core | |
+| F6 | Talking to a running worker | An answer or a note reaches a task in the middle of its run, in a project or not, and a question a worker asks reaches the boss without stopping it | 2 h | doing | core | |
+| F7 | Logins kept from the code | A worker's code can't read its login by any way we know, and both real programs still work | 3 h | doing | security | |
+| F8 | Attack it | A hostile worker's ways in through the mail folder, the diffs and the shared repository are each tried in a test, and the ones that worked are closed | 2 h | doing | security | |
+| F9 | Measure it | One Commit0 repository done by three workers on a shared branch, by three on separate copies and by one alone: tests passed, time, tokens and conflicts, in BENCHMARKS.md with the raw results | 2 h | doing | bench | |
+
+Exit: the gate in the table above, with the measurements in BENCHMARKS.md, good or bad.

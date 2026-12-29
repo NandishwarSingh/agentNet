@@ -14,7 +14,9 @@ the repo at a fixed commit, the worker's changes come back as a diff, and
 agentNet runs the task's test command on that diff in a separate sandbox before
 the boss looks at it. A task can also be a question to answer from the web:
 then agentNet opens each page the worker names and looks for the words it
-quoted. The boss hears about a task only when its check has a verdict, it
+quoted. When the pieces touch each other, the workers share a branch instead,
+and each is shown the others' changes while it works
+([projects](#build-something-together)). The boss hears about a task only when its check has a verdict, it
 failed outright or its worker has a question, so it never checks in on a timer.
 agentNet is written in
 [Simple](https://github.com/NandishwarSingh/simple-lang), a small compiled
@@ -207,7 +209,9 @@ something that's yours to decide, it asks you. These steps are in
 each session.
 
 The tools are `worker_list`, `worker_add`, `worker_remove`, `task_create`,
-`task_list`, `task_status`, `task_result`, `task_cancel` and `task_answer`.
+`task_list`, `task_status`, `task_result`, `task_cancel` and `task_answer`, and
+for projects `project_new`, `project_status`, `project_decide`, `project_diff`
+and `landing_decide`.
 They go through your usual Claude Code permission settings. A session started
 with `agentNet up` has them approved already, and nothing else.
 
@@ -230,6 +234,28 @@ isn't there fails the task, and a number in a claim that isn't in its quote is
 pointed out. It can't tell whether a page is right or a claim follows from its
 quote, so the session still has to judge that. Pages that only open with a login,
 or refuse anything but a browser, are listed as not opened.
+
+### Build something together
+
+```text
+Have the team build the currency support: conversion, the cart and the receipt page. Check with pnpm test.
+```
+
+Claude Code starts a project, settles what the pieces have to agree on, and
+queues them. Each worker has its own copy of one shared branch. Finished parts
+are merged and tested one at a time, then they reach everybody's copy at once.
+A worker that read `helper.py` before somebody changed it is stopped at its next
+write and shown the change:
+
+```text
+The team's code changed under you, and your copy now has it merged in:
+- w2, piece 12 (Currencies): format_price takes the currency now, so shops can sell in more than one
+It touches files you've read or changed: helper.py
+```
+
+Your repository isn't touched until the session applies the result.
+[docs/projects.md](docs/projects.md) has the rest: how to start one by hand,
+what a worker is told and when, and when one worker is the better choice.
 
 ### By hand
 
@@ -280,6 +306,8 @@ The same steps work from any terminal while the service runs (`agentNet up --no-
    git apply ~/.agentnet/tasks/1/changes.diff
    ```
 
+   `agentNet answer` also reaches a task that's still running, at its next step.
+
    Or answer with feedback. If the worker that did it is still there, it
    continues the same conversation in the workspace it left;
    otherwise another worker starts from the changes so far.
@@ -327,7 +355,9 @@ worker's own words, so a task about rate limits can't pause its worker.
   broken worker doesn't fail the whole queue.
 - A worker that only thinks for 5 minutes sends the boss an `is stalled` line,
   and at 8 its run is started again, once, with what it has written so far.
-- A run that hits the 30-minute limit is continued once from its changes.
+- A run that hits the 30-minute limit is continued once from its changes. In a
+  project there's no such limit while files keep changing.
+- An effort the model doesn't take is changed to the nearest one it does.
 - Anything else fails the task with its reason, like the 100-turn cap.
 - `agentNet pause w1` gives a worker no new tasks. It finishes the one it has,
   and tasks pinned to it wait until `agentNet resume w1`.
@@ -344,6 +374,9 @@ the internet but nothing on this Mac beyond its own test ports, and starts
 with an empty environment, so no tokens or keys from your shell. Command Code
 runs with `--yolo` and Claude Code with `--dangerously-skip-permissions` in
 there: the sandbox is the limit, not prompts.
+
+A worker's login is readable by its agent program only, not by the code that
+runs in its sandbox.
 
 The check doesn't trust the worker: the diff goes onto a fresh clone and the
 test runs in a separate verifier sandbox with no logins. Whatever a worker or
@@ -376,10 +409,18 @@ task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <na
                       queue a task
 task "<question>" --research [--worker <name>] ...
                       queue a question to answer from the web; every quote is checked against its page
+project new <name> --repo <path> [--test "<cmd>"] [--setup "<cmd>"] "<goal>"
+                      start a project that several workers build together
+project [<name> [diff|decide|learned|set|close] ...]
+                      the projects, one of them, what it made, or settle something for its workers
+task "<instructions>" --project <name> [--title "<title>"] [--after <task>,<task>] ...
+                      queue a piece of a project
+landing <id> let-in|turn-down "<why>"
+                      decide about a part that's held for you
 wait <task>... [--all]  return when one needs you, or with --all when every one is over
 tasks [--state <state>]  the tasks and where each stands
 cancel <task>         cancel a task
-answer <task> "<text>"  answer a task, or send it back with feedback
+answer <task> "<text>"  answer a task, tell a running one something, or send it back with feedback
 verify <task>         check a done task's work again
 status [--watch]      workers, tasks and the queue; --watch redraws it every second
 logs <task>           a task's output so far
