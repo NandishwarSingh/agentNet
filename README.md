@@ -42,7 +42,7 @@ flowchart LR
   simple-lang from GitHub, so it needs the network.
 - [Command Code](https://commandcode.ai/docs) for Command Code workers, and an
   account for each to log in with. It's the `command-code` npm package and
-  needs Node 22 or newer, installed under /opt/homebrew or /usr/local. A
+  needs Node 22.15 or newer, installed under /opt/homebrew or /usr/local. A
   worker's sandbox can't see anything in your home folder, so a Node from nvm
   (in ~/.nvm) won't work for workers.
 - [Claude Code](https://code.claude.com/docs/en/overview) (`claude`) for the

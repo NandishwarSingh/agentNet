@@ -52,6 +52,7 @@ fn found_on_path(name: str) -> str {
 // agentNet's own copy of the installed node, made again when that one
 // changes; "" without node, or when it can't be copied.
 fn guarded_node() -> str {
+    if (!path_exists("/usr/bin/sandbox-exec")) { return ""; }  // workers run on macOS only
     let node = found_on_path("node");
     if (node == "") { return ""; }
     let (dir, de) = state_dir();
