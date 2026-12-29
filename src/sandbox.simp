@@ -161,6 +161,7 @@ fn box_env(name: str, home: str, port_lo: int) -> list str {
     if (has_lang) { push(e, "LANG=" + lang); } else { push(e, "LANG=en_US.UTF-8"); }
     push(e, "PATH=" + home + "/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     push(e, "TMPDIR=" + home + "/.tmp/");
+    push(e, "TMPPREFIX=" + home + "/.tmp/zsh");  // where zsh puts heredocs, else /tmp
     push(e, "GIT_CEILING_DIRECTORIES=" + parent_dir(home));
     push(e, "AGENTNET_WORKER=" + name);
     push(e, "TEST_PORT_LO=" + str(port_lo));
