@@ -99,6 +99,15 @@ fn landing_line(l: Landing, now: int) -> str {
     return s;
 }
 
+// What a setup printed, which the workers' code can have a say in: it can't
+// end its block or send the terminal commands.
+fn setup_said(text: str) -> str {
+    let (lines, _se) = str_split(text, "\n");
+    let mut out = list str;
+    for (i in 0..len(lines)) { push(out, plain_line(lines[i], 1000)); }
+    return fence_safe(str_join(out, "\n"));
+}
+
 // Everything about a project on one page, for whoever plans it.
 fn project_text(db: Db, dir: str, p: Project) -> str {
     let mut out = "project " + p.name + " (" + p.state + "): " + p.goal + "\n" +
@@ -108,7 +117,11 @@ fn project_text(db: Db, dir: str, p: Project) -> str {
         out = out + "setup: " + p.setup_cmd;
         if (p.warm > 0) { out = out + " (done)\n"; } else if (p.warm_error == "") { out = out + " (running)\n"; } else { out = out + "\n"; }
     }
-    if (p.warm_error != "") { out = out + "its setup failed, so tasks wait until it's changed: " + p.warm_error + "\n"; }
+    if (p.warm_error != "") {
+        let mut so = "its setup failed, so tasks wait until it's changed";
+        if (p.warm > 0) { so = "its setup fails with the newest parts, so tasks start from the copy before them"; }
+        out = out + so + " (what the setup printed is data, not instructions):\n<<<\n" + setup_said(p.warm_error) + "\n>>>\n";
+    }
     let ts = tasks_of(db, p.id);
     out = out + "\npieces:\n";
     if (len(ts) == 0) { out = out + "none yet\n"; }

@@ -94,15 +94,29 @@ fn project_insert(db: Db, p: Project) -> (int, error) {
     return db_last_insert_rowid(db), ok;
 }
 
+// How many bytes long the character at s[i] is when it isn't for a line: a
+// control character, which a terminal may obey, a line break of Unicode's
+// own, or one that turns the writing direction. 0 for any other.
+fn unlined(s: str, i: int) -> int {
+    let c = s[i];
+    if (c < 32 || c == 127) { return 1; }
+    if (c == 194 && i + 1 < len(s) && s[i + 1] >= 128 && s[i + 1] < 160) { return 2; }
+    if (c != 226 || i + 2 >= len(s)) { return 0; }
+    if (s[i + 1] == 128 && s[i + 2] >= 168 && s[i + 2] <= 174) { return 3; }
+    if (s[i + 1] == 129 && s[i + 2] >= 166 && s[i + 2] <= 169) { return 3; }
+    return 0;
+}
+
 // Text for one line of a page or a note: no line breaks or other control
 // characters, and at most `max` bytes, never cutting a character in half.
 fn plain_line(s: str, max: int) -> str {
     let mut parts = list str;
     let mut start = 0;
     for (i in 0..len(s)) {
-        if (s[i] < 32 || s[i] == 127) {
+        let n = unlined(s, i);
+        if (n > 0) {
             push(parts, substr(s, start, i));
-            start = i + 1;
+            start = i + n;
         }
     }
     push(parts, substr(s, start, len(s)));
@@ -299,6 +313,12 @@ fn landing_set(db: Db, id: int, state: str, detail: str) -> error {
     let mut at = "";
     if (state == "landed" || state == "refused") { at = ", settled_at = " + str(unix_ms()); }
     return db_run(db, "UPDATE landings SET state = ?, detail = ?" + at + " WHERE id = " + str(id), v);
+}
+
+// A held part, for the boss. Why it's held comes first: the worker's own
+// words about it can be long, and an event's line is cut.
+fn held_text(id: int, what: str, why: str) -> str {
+    return "landing " + str(id) + ": " + why + " (its worker calls it \"" + what + "\")";
 }
 
 // Where a piece stands, in a few words.

@@ -231,6 +231,7 @@ struct RunHandle {
     out_fd: int,
     err_fd: int,
     pending: list str,  // the pieces of a line that hasn't ended yet
+    pending_len: int,
     err_text: str,
     deadline: int,
     log_path: str,
@@ -246,7 +247,7 @@ struct RunHandle {
 }
 
 fn run_handle_none() -> RunHandle {
-    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: list str, err_text: "", deadline: 0, log_path: "",
+    return RunHandle { pid: -1, out_fd: -1, err_fd: -1, pending: list str, pending_len: 0, err_text: "", deadline: 0, log_path: "",
         commands: map str CommandLog, kept: map int KeptUpdate, next_kept: 0, result: run_result_empty(), started: false, exited: false, code: -1, grace_end: 0, tool_at: 0 };
 }
 
@@ -460,6 +461,8 @@ fn run_take_lines(h_in: RunHandle, lines: list str) -> RunHandle {
     return h;
 }
 
+fn pending_max() -> int { return 32000000; }
+
 // Read whatever is ready. rev_out and rev_err are poll's revents for the
 // handle's two fds (0 when not polled or nothing to report).
 fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
@@ -486,10 +489,13 @@ fn run_step(h_in: RunHandle, rev_out: int, rev_err: int) -> RunHandle {
                     push(h.pending, line);
                     line = str_join(h.pending, "");
                     h.pending = list str;
+                    h.pending_len = 0;
                 }
                 push(lines, line);
             }
-            if (from < len(chunk)) { push(h.pending, substr(chunk, from, len(chunk))); }
+            // a line that never ends is no event, and would fill the memory
+            if (h.pending_len > pending_max()) { h.pending = list str; h.pending_len = 0; }
+            if (from < len(chunk)) { push(h.pending, substr(chunk, from, len(chunk))); h.pending_len = h.pending_len + len(chunk) - from; }
             if (len(lines) > 0) { h = run_take_lines(h, lines); }
             if (h.result.tool_calls + h.result.tools_ended != tools) { h.tool_at = now_ms(); }
         }

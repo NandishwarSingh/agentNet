@@ -56,6 +56,17 @@ fn box_create(home: str) -> error {
     return ok;
 }
 
+// The real path of a home made at `want`. Code that runs in a home can put a
+// link in its place, and looking that up would make the folder it leads to
+// the next one that's written in or deleted. So only the folder the home is
+// in is looked up, which no worker can write to.
+fn home_path(want: str) -> (str, error) {
+    let above = parent_dir(want);
+    let (real, e) = real_path(above);
+    if (e != ok) { return "", e; }
+    return real + substr(want, len(above), len(want)), ok;
+}
+
 // A path is written into the policy as a quoted string, so it may not hold
 // a quote, a backslash or a control character.
 fn policy_safe_path(path: str) -> bool {

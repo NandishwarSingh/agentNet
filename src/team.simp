@@ -64,6 +64,25 @@ fn tgits(dir: str, project_id: int, args: str) -> (str, int) {
     return out, code;
 }
 
+// git on what a worker handed in. A small diff can unpack to any size, and
+// one made for it can keep git comparing lines for hours, while the service
+// waits: git is ended after some seconds of work, when it wants over 100 MB
+// in one piece or when it prints over 50 MB.
+fn tgit_wary(dir: str, project_id: int, vars: list str, args: list str) -> (str, int) {
+    let mut e = git_plain_env();
+    push(e, "GIT_ALLOC_LIMIT=100m");
+    for (i in 0..len(vars)) { push(e, vars[i]); }
+    let mut a = list str;
+    push(a, "-c"); push(a, "ulimit -t " + str(env_int("AGENTNET_GIT_CPU_S", 10)) + "; set -o pipefail; git \"$@\" | head -c 50000000"); push(a, "sh");
+    push(a, "--git-dir"); push(a, team_repo(dir, project_id));
+    push(a, "-c"); push(a, "core.hooksPath=/dev/null");
+    push(a, "-c"); push(a, "core.quotepath=off");
+    for (i in 0..len(args)) { push(a, args[i]); }
+    let (out, code, re) = proc_run("/bin/sh", a, e);
+    if (re != ok) { return re.msg, -1; }
+    return str_trim_right(out), code;
+}
+
 // Make a project's team repository from the owner's, at commit `base`.
 fn team_make(dir: str, id: int, repo: str, base: str) -> error {
     let me = mkdir_p(project_dir(dir, id));
@@ -199,7 +218,7 @@ fn warm_start(dir: str, p: Project, port_lo: int) -> (Warm, error) {
     while (path_exists(warm_home(dir, p.id, w.n))) { w.n = w.n + 1; }
     let ce = box_create(warm_home(dir, p.id, w.n));
     if (ce != ok) { return w, ce; }
-    let (home, re) = real_path(warm_home(dir, p.id, w.n));
+    let (home, re) = home_path(warm_home(dir, p.id, w.n));
     if (re != ok) { return w, re; }
     w.home = home;
     let mut args = copy_args(dir, p, home + "/repo", p.tip);
@@ -346,13 +365,15 @@ fn landing_merge(dir: str, p: Project, t: Task, l: Landing) -> (str, str) {
     if (rc == 0 && len(whole) > 0) {
         let mut a = words("apply --cached --whitespace=nowarn");
         push(a, path);
-        let (_ap, c) = tgit(dir, p.id, vars, a);
+        let (_ap, c) = tgit_wary(dir, p.id, vars, a);
         ac = c;
     }
     let (tree, wc) = tgit(dir, p.id, vars, words("write-tree"));
     let _r2 = remove_file(index);
+    let _r3 = remove_file(index + ".lock");
+    if (ac >= 128) { return "", "git couldn't take its changes in: they can't be read, unpack to something huge, or take too long to put in place"; }
     if (rc != 0 || ac != 0 || wc != 0) { return "", "its changes don't apply to the commit they were made on"; }
-    let (out, mc) = tgits(dir, p.id, "merge-tree --write-tree --name-only --no-messages --merge-base=" + l.base + " " + p.tip + " " + tree);
+    let (out, mc) = tgit_wary(dir, p.id, list str, words("merge-tree --write-tree --name-only --no-messages --merge-base=" + l.base + " " + p.tip + " " + tree));
     let (lines, _se) = str_split(out, "\n");
     if (mc == 1) {
         let mut files = list str;
@@ -387,9 +408,15 @@ fn line_start(db: Db, dir: str, l: Landing, port_lo: int) -> (Line, bool) {
     if (why != "") { refuse(db, dir, x, "It couldn't be merged: " + why + ".", ""); return x, false; }
     x.commit = commit;
     if (!l.approved) {
-        // others run what lands, so what can run by itself is looked at first
-        let (diff, _de) = read_file(landing_diff_path(dir, l));
-        let risks = risks_in(diff);
+        // others run what lands, so what can run by itself is looked at first:
+        // in git's own words, as the worker's diff can say one thing to git
+        // and another to who else reads it. What .gitattributes say about how
+        // to show a file doesn't count: they're read from the empty tree.
+        let mut plain = list str;
+        push(plain, "GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+        let (diff, dc) = tgit_wary(dir, p.id, plain, words("diff --no-color --no-ext-diff --no-textconv --no-renames " + p.tip + " " + commit));
+        if (dc != 0) { hold(db, dir, x, "what it changes is over 50 MB, or takes git too long to show"); return x, false; }
+        let risks = risks_in(diff + "\n");
         if (len(risks) > 0) { hold(db, dir, x, risks_text(risks, 300)); return x, false; }
     }
     let _s = landing_set(db, l.id, "checking", "");
@@ -524,7 +551,7 @@ fn cut_tail(s: str, max: int) -> str {
 fn hold(db: Db, dir: str, x: Line, why: str) {
     let _s = landing_set(db, x.l.id, "held", why);
     team_log(dir, "task " + str(x.l.task_id) + ": landing " + str(x.l.id) + " is held: " + plain_line(why, 300));
-    let _e = event_add(db, "held", x.l.task_id, x.l.worker, "landing " + str(x.l.id) + " (" + x.l.what + "): " + plain_line(why, 400));
+    let _e = event_add(db, "held", x.l.task_id, x.l.worker, held_text(x.l.id, x.l.what, plain_line(why, 400)));
 }
 
 // Finished tasks of projects whose last part isn't on the line yet: the

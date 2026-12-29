@@ -1,0 +1,115 @@
+// Calls the service's own functions on a state folder, for
+// tests/team/test_hostile.py: what the service does with a worker's mail and
+// diffs, without a service or a sandbox.
+
+import "../../../.toolchain/simple/lib/fs.simp";
+import "../../../.toolchain/simple/lib/poll.simp";
+import "../../../.toolchain/simple/lib/process.simp";
+import "../../../.toolchain/simple/lib/sqlite.simp";
+import "../../../.toolchain/simple/lib/strings.simp";
+import "../../../src/brain.simp";
+import "../../../src/cli.simp";
+import "../../../src/jobs.simp";
+import "../../../src/mail.simp";
+import "../../../src/pieces.simp";
+import "../../../src/risky.simp";
+import "../../../src/runner.simp";
+import "../../../src/sandbox.simp";
+import "../../../src/tasks.simp";
+import "../../../src/team.simp";
+import "../../../src/workers.simp";
+import "../../../src/workspace.simp";
+
+// A program that's running, as the job a sandbox would be.
+fn job_of(cmd: str) -> Job {
+    let mut a = list str;
+    push(a, "-c"); push(a, cmd);
+    let mut o = proc_opts();
+    o.stderr_pipe = true;
+    o.new_group = true;
+    let (p, _e) = proc_spawn_with("/bin/sh", a, list str, o);
+    let mut j = job_none();
+    j.pid = p.pid; j.out_fd = p.stdout; j.err_fd = p.stderr;
+    j.started = true; j.keep = 0; j.deadline = now_ms() + 30000;
+    return j;
+}
+
+// How many bytes of 100 MB without a line's end the service keeps, as a
+// job's output and as a run's.
+fn endless() {
+    let most = 100000000;
+    let mut j = job_of("tr '\\0' x < /dev/zero");
+    let mut h = run_handle_none();
+    let r = job_of("tr '\\0' x < /dev/zero");
+    h.pid = r.pid; h.out_fd = r.out_fd; h.started = true; h.deadline = r.deadline;
+    // the pipes hold 64 KB, so this reads at least `most` of each
+    let mut turns = 0;
+    while (turns < most / 16384) {
+        let mut fds = list int;
+        push(fds, j.out_fd); push(fds, h.out_fd);
+        let (rev, _pe) = poll_fds(fds, 1000);
+        j = job_step(j, rev[0], 0);
+        h = run_step(h, rev[1], 0);
+        turns = turns + 1;
+    }
+    let mut job = 0;
+    for (i in 0..len(j.parts)) { job = job + len(j.parts[i]); }
+    let mut run = 0;
+    for (i in 0..len(h.pending)) { run = run + len(h.pending[i]); }
+    let _1 = job_stop(j, 9);
+    let _2 = run_stop(h, 9);
+    print(str(job) + " " + str(run));
+}
+
+fn main() -> int {
+    let what = arg(1);
+    if (what == "endless") { endless(); return 0; }
+    if (what == "deep") {
+        let r = run_take_line(run_result_empty(), str_repeat("{\"event\":[", 200000));
+        print(r.outcome);
+        return 0;
+    }
+    if (what == "home") {
+        let (h, _e) = home_path(arg(2));
+        print(h);
+        return 0;
+    }
+    if (what == "fence" || what == "plain") {
+        let (text, _e) = read_file(arg(2));
+        if (what == "fence") { print(fence_safe(text)); } else { print(plain_line(text, 400)); }
+        return 0;
+    }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { print(oe.msg); return 1; }
+    if (what == "make") {
+        // make <task> <base> <times>
+        let mut e = ok;
+        for (_i in 0..int(arg(4))) { e = mail_make(dir, int(arg(2)), arg(3)); }
+        if (e != ok) { print(e.msg); return 1; }
+    }
+    if (what == "poll") {
+        // poll <task> <times>: the longest of them, in ms
+        let mut seen = mail_seen_new();
+        let mut longest = 0;
+        for (_i in 0..int(arg(3))) {
+            let (t, _f, _e) = task_get(db, int(arg(2)));
+            let from = now_ms();
+            seen = mail_poll(db, dir, t, seen);
+            if (now_ms() - from > longest) { longest = now_ms() - from; }
+        }
+        print(str(longest));
+    }
+    if (what == "hand-over") {
+        // hand-over <task> <file>: what the service makes of an answer
+        let (t, _f, _e) = task_get(db, int(arg(2)));
+        let (o, e) = hand_over_end(dir, t, job_wait(job_of("cat '" + arg(3) + "'")));
+        if (e != ok) { print("refused: " + e.msg); } else { print(o.word + " " + o.base); }
+    }
+    if (what == "line") {
+        // what's due on the landing line, for projects without a test
+        last_parts(db, dir);
+        let due = due_landings(db);
+        for (i in 0..len(due)) { let (_x, _going) = line_start(db, dir, due[i], 48980); }
+    }
+    return 0;
+}

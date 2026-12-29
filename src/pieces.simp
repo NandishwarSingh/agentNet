@@ -149,7 +149,7 @@ fn hand_over_end(dir: str, t: Task, j_in: Job) -> (HandOver, error) {
     let (cells, _se) = str_split(substr(j.out, 0, nl), " ");
     if (len(cells) != 4) { return o, fail("couldn't collect the changes: the answer can't be read"); }
     let n = int(cells[3]);
-    if (n < 0 || nl + 1 + n > len(j.out) || !is_commit_id(cells[1]) || !is_commit_id(cells[2])) { return o, fail("couldn't collect the changes: the answer can't be read"); }
+    if (n < 0 || n > 20000 || nl + 1 + n > len(j.out) || !is_commit_id(cells[1]) || !is_commit_id(cells[2])) { return o, fail("couldn't collect the changes: the answer can't be read"); }
     o.word = cells[0];
     o.base = cells[1];
     o.tree = cells[2];
