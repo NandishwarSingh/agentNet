@@ -6,6 +6,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 boss=""
 trap '"$bin" down > /dev/null 2>&1; if [ -n "$boss" ]; then kill "$boss" 2>/dev/null; fi; rm -rf "$tmp"' EXIT
@@ -30,7 +31,7 @@ grep -q 'agentNet is running (pid' "$tmp/up.out" && ok "up started the service f
 [ -s "$tmp/claude-args" ] && ok "then became Claude Code" || no "claude wasn't started"
 [ "$(ps -o pid= -p "$boss" | tr -d ' ')" = "$boss" ] && ok "in the same process (the pid up started with)" || no "boss pid"
 grep -q -- '--mcp-config' "$tmp/claude-args" && grep -q "$AGENTNET_HOME/boss/mcp.json" "$tmp/claude-args" && ok "with agentNet's MCP config" || no "mcp config arg"
-grep -q "You are the owner's interface to agentNet.*a coworker on its team" "$tmp/claude-args" && grep -q 'agentNet events' "$tmp/claude-args" && ok "with the boss's instructions" || no "instructions"
+grep -q -- '--append-system-prompt' "$tmp/claude-args" && no "the instructions are given twice" || ok "the instructions come from the MCP server, not a second time from up"
 grep -q '^mcp__agentNet$' "$tmp/claude-args" && ok "with agentNet's tools allowed" || no "allowed tools"
 python3 -I -c "
 import json, sys

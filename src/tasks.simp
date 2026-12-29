@@ -37,16 +37,19 @@ struct Task {
     not_before: int,    // unix ms before which nobody may claim it again
     answer: str,        // the boss's reply waiting to go to the worker
     made_for: str,      // the kind of worker model and effort were chosen for, "" when neither was
+    project_id: int,    // the project it's a piece of (brain.simp), 0 for none
+    title: str,         // the piece in a few words, for the rest of the team
+    sent_back: int,     // how often agentNet itself sent its last part back
 }
 
 fn task_none() -> Task {
     return Task { id: 0, repo: "", base: "", instructions: "", test_cmd: "", want_worker: "", worker: "",
         state: "", session: "", result: "", diff_path: "", verify: "", created_at: 0, started_at: 0, finished_at: 0,
-        model: "", effort: "", attempts: 0, not_before: 0, answer: "", made_for: "" };
+        model: "", effort: "", attempts: 0, not_before: 0, answer: "", made_for: "", project_id: 0, title: "", sent_back: 0 };
 }
 
 fn task_cols() -> str {
-    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort, attempts, not_before, answer, made_for";
+    return "id, repo, base, instructions, test_cmd, want_worker, worker, state, session, result, diff_path, verify, created_at, started_at, finished_at, model, effort, attempts, not_before, answer, made_for, project_id, title, sent_back";
 }
 
 fn task_row(st: Stmt) -> Task {
@@ -57,6 +60,7 @@ fn task_row(st: Stmt) -> Task {
         created_at: column_int(st, 12), started_at: column_int(st, 13), finished_at: column_int(st, 14),
         model: column_text(st, 15), effort: column_text(st, 16),
         attempts: column_int(st, 17), not_before: column_int(st, 18), answer: column_text(st, 19), made_for: column_text(st, 20),
+        project_id: column_int(st, 21), title: column_text(st, 22), sent_back: column_int(st, 23),
     };
 }
 
@@ -83,12 +87,18 @@ fn event_add(db: Db, kind: str, task_id: int, worker: str, detail: str) -> error
 }
 
 fn task_create(db: Db, t: Task) -> (int, error) {
+    let (id, e) = task_create_after(db, t, list int);
+    return id, e;
+}
+
+// A task that waits for others to be finished and checked.
+fn task_create_after(db: Db, t: Task, after: list int) -> (int, error) {
     if (len(t.repo) == 0 || len(t.base) == 0 || len(t.instructions) == 0) {
         return 0, fail("a task needs a repo, a base commit and instructions");
     }
     let be = db_exec(db, "BEGIN IMMEDIATE");
     if (be != ok) { return 0, be; }
-    let (st, pe) = db_prepare(db, "INSERT INTO tasks (repo, base, instructions, test_cmd, want_worker, state, created_at, model, effort, made_for) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)");
+    let (st, pe) = db_prepare(db, "INSERT INTO tasks (repo, base, instructions, test_cmd, want_worker, state, created_at, model, effort, made_for, project_id, title) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)");
     if (pe != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, pe; }
     let _1 = bind_text(st, 1, t.repo);
     let _2 = bind_text(st, 2, t.base);
@@ -99,12 +109,18 @@ fn task_create(db: Db, t: Task) -> (int, error) {
     let _7 = bind_text(st, 7, t.model);
     let _8 = bind_text(st, 8, t.effort);
     let _9 = bind_text(st, 9, t.made_for);
+    let _10 = bind_int(st, 10, t.project_id);
+    let _11 = bind_text(st, 11, t.title);
     let (_rc, se) = step(st);
     let _f = finalize(st);
     if (se != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, se; }
     let id = db_last_insert_rowid(db);
     let ee = event_add(db, "queued", id, t.want_worker, "");
     if (ee != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, ee; }
+    for (i in 0..len(after)) {
+        let ae = db_exec(db, "INSERT OR IGNORE INTO task_after (task_id, after_id) VALUES (" + str(id) + ", " + str(after[i]) + ")");
+        if (ae != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, ae; }
+    }
     let ce = db_exec(db, "COMMIT");
     if (ce != ok) { let _r = db_exec(db, "ROLLBACK"); return 0, ce; }
     return id, ok;
@@ -150,7 +166,8 @@ fn task_move_set(db: Db, id: int, from: str, to: str, cols: list str, detail: st
     let mut i = 0;
     while (i + 1 < len(cols)) {
         let c = cols[i];
-        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify" && c != "instructions" && c != "answer" && c != "want_worker") {
+        if (c != "worker" && c != "session" && c != "result" && c != "diff_path" && c != "verify" && c != "instructions" && c != "answer" && c != "want_worker" &&
+            c != "base" && c != "sent_back") {
             return fail("task_move_set: not a settable column: " + c);
         }
         sets = sets + ", " + c + " = ?";
@@ -207,6 +224,14 @@ fn may_take() -> str {
         "(NOT EXISTS (SELECT 1 FROM workers WHERE name = ?1 AND kind = 'claude') OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude'))))";
 }
 
+// Can a queued task start yet, as SQL. A piece of a project waits until the
+// pieces it comes after have landed, and until the project's warm copy is
+// there when it has a setup command.
+fn can_start() -> str {
+    return "NOT EXISTS (SELECT 1 FROM task_after a JOIN tasks d ON d.id = a.after_id WHERE a.task_id = tasks.id AND NOT (d.state = 'done' AND d.verify LIKE 'passed%')) " +
+        "AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = tasks.project_id AND p.setup_cmd != '' AND p.warm = 0)";
+}
+
 // Does this worker have work ahead: a queued task it may take, even one
 // waiting for its retry, or one whose end couldn't be recorded yet?
 fn work_ahead(db: Db, worker: str) -> (bool, error) {
@@ -223,7 +248,7 @@ fn work_ahead(db: Db, worker: str) -> (bool, error) {
 // first, it looks again.
 fn task_claim(db: Db, worker: str) -> (Task, bool, error) {
     for (attempt in 0..5) {
-        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE " + may_take() + " AND not_before <= ?2 ORDER BY id LIMIT 1");
+        let (st, pe) = db_prepare(db, "SELECT id FROM tasks WHERE " + may_take() + " AND not_before <= ?2 AND " + can_start() + " ORDER BY id LIMIT 1");
         if (pe != ok) { return task_none(), false, pe; }
         let _b = bind_text(st, 1, worker);
         let _n = bind_int(st, 2, unix_ms());

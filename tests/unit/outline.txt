@@ -1,0 +1,139 @@
+every kind: new.txt, src/a.py, gone.txt, old name.txt, new name.txt, logo.png, run it.sh, two.txt
+the same path twice: gone.txt
+quoted: café.txt
+quotes and a backslash: say "hi" \.txt
+renamed to a quoted name: cafe.txt, café.txt
+a name with a space and its tab: my file
+a name with b/ in it: x b/y
+no diff --git line: one.c, two.c
+header lookalikes in a hunk: real.sql, next.sql
+a hunk that says it's longer: one.txt, two.txt
+empty: 
+not a diff: 
+cut off after a line: old name.txt, new name.txt
+cut off in a name: old name.txt, new name.txt, src/a.py
+cut off in the header: old name.txt, new name.txt, src/a.py
+cut off anywhere: true
+Python:
+  added one in a.py
+  added two in a.py
+  added Three in a.py
+  added Four in a.py
+TypeScript:
+  added one in web/a.tsx
+  added two in web/a.tsx
+  added Three in web/a.tsx
+  added four in web/a.tsx
+  added five in web/a.tsx
+  added six in web/a.tsx
+  added Seven in web/a.tsx
+  added Eight in web/a.tsx
+  added Nine in web/a.tsx
+  added ten in web/a.tsx
+JavaScript:
+  added one in a.mjs
+  added Two in a.mjs
+  added three in a.mjs
+Rust:
+  added one in a.rs
+  added two in a.rs
+  added Three in a.rs
+  added Four in a.rs
+  added Five in a.rs
+  added Six in a.rs
+  added seven in a.rs
+  added Eight in a.rs
+Go:
+  added One in a.go
+  added Two in a.go
+  added Three in a.go
+  added Four in a.go
+  added Five in a.go
+Swift:
+  added one in a.swift
+  added two in a.swift
+  added Three in a.swift
+  added Four in a.swift
+  added Five in a.swift
+  added Six in a.swift
+  added seven in a.swift
+  added == in a.swift
+Simple:
+  added one in a.simp
+  added Two in a.simp
+  added three in a.simp
+Zig:
+  added one in a.zig
+  added Two in a.zig
+  added Three in a.zig
+  added four in a.zig
+another language:
+  nothing
+added, removed and kept:
+  removed old_total in a.py
+  added Money in a.py
+the first line changed:
+  changed parse_row in a.py, was def parse_row(line):
+only the body changed:
+  nothing
+renamed:
+  renamed show_price in a.py, was format_price
+other parameters: not a rename:
+  removed load in a.py
+  added save in a.py
+another kind: not a rename:
+  removed Money in a.py
+  added Cash in a.py
+two that could be it: not a rename:
+  removed a in a.py
+  added b in a.py
+  added c in a.py
+two renames that can be told apart:
+  renamed c in a.rs, was a
+  renamed d in a.rs, was b
+in another hunk: not a rename:
+  removed a in a.py
+  added b in a.py
+a renamed type:
+  renamed New in a.go, was Old
+  changed Close in a.go, was func (o *Old) Close() {
+methods of two types:
+  removed Close in a.go
+  changed Close in a.go, was func (b *B) Close() {
+moved in the file, and indented:
+  added C in a.py
+moved to another file:
+  nothing
+a file with Windows line ends:
+  nothing
+a deleted file:
+  removed a in a.py
+a renamed file:
+  changed a in b.py, was def a(x):
+header lookalikes in a hunk:
+  added real in a.py
+cut off in a definition:
+  added one in a.py
+empty:
+  nothing
+every kind: "renamed format_price to show_price; changed parse_row(line) -> parse_row(line, sep); removed old_total; added Money, to_cents"
+130 bytes: "renamed format_price to show_price; changed parse_row(line) -> parse_row(line, sep); removed old_total; added Money, to_cents"
+70 bytes: "renamed format_price to show_price; and 4 more"
+30 bytes: "5 name changes"
+5 bytes: ""
+0 bytes: ""
+no names: ""
+one name twice: "added __init__"
+another return type: "changed pub fn a(x: u8) -> u8 to pub fn a(x: u8) -> u16"
+another base class: "changed class A extends B -> class A extends C"
+parameters on the next lines: "changed a(x) -> a(...)"
+control characters: "changed a(x) -> a(x, y[31m)"
+a byte that isn't UTF-8: "added caf"
+a long name: "added éééééééééééééééééééééééééééé..."
+cut anywhere, whole characters: true
+one big file, 10 MB: paths 1, changes 1, "added last"
+  each under 2 seconds: true
+many files, 10 MB: paths 45000, changes 45000, "45000 name changes"
+  each under 2 seconds: true
+one line, 10 MB: paths 1, changes 1, "added f"
+  each under 2 seconds: true

@@ -32,7 +32,7 @@ struct StatRun {
 struct TaskStat {
     task_id: int,
     state: str,
-    check: str,         // passed, failed, skipped or -
+    check: str,         // passed, failed, skipped, unsure or -
     workers: str,       // comma-separated, in the order they first ran it
     runs: int,
     retries: int,
@@ -89,11 +89,12 @@ fn is_retry(kind: str) -> bool {
 }
 
 // The first word of a verdict verify.simp recorded ("passed: make test"),
-// or - when the task hasn't been checked.
+// unsure for "couldn't check", or - when the task hasn't been checked.
 fn check_word(verify: str) -> str {
     if (str_starts_with(verify, "passed")) { return "passed"; }
     if (str_starts_with(verify, "failed")) { return "failed"; }
     if (str_starts_with(verify, "skipped")) { return "skipped"; }
+    if (str_starts_with(verify, "couldn't check")) { return "unsure"; }
     return "-";
 }
 

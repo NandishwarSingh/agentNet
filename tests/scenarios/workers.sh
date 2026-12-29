@@ -7,6 +7,7 @@ if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP scenario/workers (needs macOS)
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 fail=0
 pass() { echo "PASS workers: $1"; }

@@ -1,0 +1,270 @@
+// Projects from the outside: what the main session and the owner do with
+// them, on the command line (agentNet project ...) and through the MCP
+// tools, which call the same functions.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "brain.simp";
+import "cli.simp";
+import "mail.simp";
+import "sandbox.simp";
+import "status.simp";
+import "task_cmds.simp";
+import "tasks.simp";
+import "team.simp";
+import "wait.simp";
+import "workers.simp";
+import "workspace.simp";
+
+fn project_find(db: Db, name: str) -> (Project, error) {
+    let (p, found) = project_named(db, name);
+    if (found) { return p, ok; }
+    let ps = projects_by(db, "ORDER BY id");
+    if (len(ps) == 0) { return p, fail("there are no projects yet"); }
+    let mut names = list str;
+    for (i in 0..len(ps)) { push(names, ps[i].name); }
+    return p, fail("no project called " + name + "; there is " + str_join(names, ", "));
+}
+
+// Start a project on a repo: agentNet copies it at `base` into a repository
+// of its own and works there.
+fn project_new(db: Db, dir: str, p_in: Project, base: str) -> (str, error) {
+    let mut p = p_in;
+    if (!valid_worker_name(p.name)) { return "", fail("bad project name " + p.name + " (letters, digits, dot, dash, underscore; up to 32)"); }
+    if (str_trim(p.goal) == "") { return "", fail("a project needs a goal: what should be true when it's done?"); }
+    let (_o, taken) = project_named(db, p.name);
+    if (taken) { return "", fail("there is already a project called " + p.name); }
+    let (real, re) = real_path(p.repo);
+    if (re != ok || !is_dir(real + "/.git")) { return "", fail(p.repo + " isn't a git repository"); }
+    let mut rev = base;
+    if (rev == "") { rev = "HEAD"; }
+    let (sha, ge) = git_commit(real, rev);
+    if (ge != ok) { return "", ge; }
+    p.repo = real;
+    p.base = sha;
+    p.tip = sha;
+    // closed until its repository is there, or the service could start on it
+    let (id, ie) = project_insert(db, p);
+    if (ie != ok) { return "", ie; }
+    let _c = db_exec(db, "UPDATE projects SET state = 'making' WHERE id = " + str(id));
+    let te = team_make(dir, id, real, sha);
+    if (te != ok) {
+        let _d = db_exec(db, "DELETE FROM projects WHERE id = " + str(id));
+        let _r = remove_tree(project_dir(dir, id));
+        return "", te;
+    }
+    let oe = db_exec(db, "UPDATE projects SET state = 'open' WHERE id = " + str(id));
+    if (oe != ok) { return "", oe; }
+    let mut msg = "project " + p.name + " on " + real + " at " + substr(sha, 0, 12) + ". The work happens in agentNet's own copy; your repository isn't touched.";
+    if (p.setup_cmd != "" || p.test_cmd != "") { msg = msg + "\nIts tasks start once a copy is set up and its test has been tried."; }
+    return msg, ok;
+}
+
+// "12, 13" as task ids of this project.
+fn after_ids(db: Db, project_id: int, text: str) -> (list int, error) {
+    let mut out = list int;
+    let (parts, _se) = str_split(str_replace(text, ",", " "), " ");
+    for (i in 0..len(parts)) {
+        if (str_trim(parts[i]) == "") { continue; }
+        let id = int(str_trim(parts[i]));
+        let (t, found, _e) = task_get(db, id);
+        if (id <= 0 || !found || t.project_id != project_id) { return out, fail("no task " + parts[i] + " in this project to come after"); }
+        push(out, id);
+    }
+    return out, ok;
+}
+
+// Settle something, and tell everybody who's working.
+fn project_decide(db: Db, dir: str, p: Project, topic: str, text: str, why: str) -> (str, error) {
+    let (was, e) = decide(db, p.id, topic, text, why);
+    if (e != ok) { return "", e; }
+    let mut note = "Settled by the main session, for everybody: " + plain_line(topic, 80) + ": " + plain_line(text, 600);
+    if (str_trim(why) != "") { note = note + " (because " + plain_line(why, 300) + ")"; }
+    if (was != "") { note = note + "\nIt replaces: " + was + "\nIf you've built on the old one, change that."; }
+    let n = note_all(db, dir, p.id, 0, "decision", note);
+    team_refresh(db, dir, p.id);
+    if (n == 0) { return "settled; every task that starts from now on has it", ok; }
+    return "settled; " + plural(n, "running worker is", "running workers are") + " told before anything else is written, and later tasks start with it", ok;
+}
+
+fn landing_line(l: Landing, now: int) -> str {
+    let _n = now;
+    let mut s = str(l.id) + " " + l.state;
+    if (l.state == "landed" && l.commit_id != "") { s = s + " " + substr(l.commit_id, 0, 9); }
+    s = s + ": " + l.what + " (" + l.worker + ", task " + str(l.task_id) + ", " + plural(l.files, "file", "files") + ")";
+    if (l.detail != "") { s = s + "\n    " + plain_line(l.detail, 300); }
+    return s;
+}
+
+// Everything about a project on one page, for whoever plans it.
+fn project_text(db: Db, dir: str, p: Project) -> str {
+    let mut out = "project " + p.name + " (" + p.state + "): " + p.goal + "\n" +
+        "repo " + p.repo + " from " + substr(p.base, 0, 12) + ", team branch at " + substr(p.tip, 0, 12) + "\n";
+    if (p.test_cmd != "") { out = out + "every part must pass: " + p.test_cmd + "\n"; }
+    if (p.setup_cmd != "") {
+        out = out + "setup: " + p.setup_cmd;
+        if (p.warm > 0) { out = out + " (done)\n"; } else if (p.warm_error == "") { out = out + " (running)\n"; } else { out = out + "\n"; }
+    }
+    if (p.warm_error != "") { out = out + "its setup failed, so tasks wait until it's changed: " + p.warm_error + "\n"; }
+    let ts = tasks_of(db, p.id);
+    out = out + "\npieces:\n";
+    if (len(ts) == 0) { out = out + "none yet\n"; }
+    for (i in 0..len(ts)) {
+        out = out + "- " + str(ts[i].id) + " " + title_of(ts[i]) + " (" + worker_of(ts[i]) + "): " + piece_state(db, ts[i]) + "\n";
+        let (q, asked) = open_question(db, ts[i].id);
+        if (asked) { out = out + "    asks: " + plain_line(q, 400) + "\n"; }
+    }
+    let ds = decisions_now(db, p.id);
+    if (len(ds) > 0) {
+        out = out + "\nsettled:\n";
+        for (i in 0..len(ds)) { out = out + "- " + decision_line(ds[i]) + "\n"; }
+    }
+    let ls = lessons_now(db, p.id);
+    if (len(ls) > 0) {
+        out = out + "\nlearned:\n";
+        for (i in 0..len(ls)) { out = out + "- " + ls[i].text + "\n"; }
+    }
+    let ln = landings_by(db, "WHERE project_id = " + str(p.id) + " ORDER BY id DESC LIMIT 15");
+    if (len(ln) > 0) {
+        out = out + "\nparts, newest first:\n";
+        for (i in 0..len(ln)) { out = out + "- " + landing_line(ln[i], unix_ms()) + "\n"; }
+    }
+    let _d = dir;
+    return out;
+}
+
+// The project's changes as a file to apply, and what it holds in short.
+fn project_diff_text(dir: str, p: Project) -> (str, str, error) {
+    let (diff, e) = team_diff(dir, p);
+    if (e != ok) { return "", "", e; }
+    let path = project_dir(dir, p.id) + "/project.diff";
+    let we = write_file(path, diff);
+    if (we != ok) { return "", "", we; }
+    let (stat, _c) = tgits(dir, p.id, "diff --stat=120 " + p.base + " refs/heads/team");
+    let (log, _lc) = tgits(dir, p.id, "log --reverse --format=%h%x20%an:%x20%s " + p.base + "..refs/heads/team");
+    if (diff == "") { return path, "nothing has landed yet", ok; }
+    return path, log + "\n\n" + stat, ok;
+}
+
+// Change one of a project's settings. A new setup is tried again at once.
+fn project_change(db: Db, p: Project, what: str, value: str) -> error {
+    let mut col = "";
+    if (what == "test") { col = "test_cmd"; }
+    if (what == "setup") { col = "setup_cmd"; }
+    if (what == "copy") { col = "copy_cmd"; }
+    if (what == "goal") { col = "goal"; }
+    if (col == "") { return fail("a project has test, setup, copy and goal to set, not " + what); }
+    project_set(db, p.id, col, value);
+    if (what == "setup" || what == "copy") {
+        project_set(db, p.id, "warm_error", "");
+        project_set(db, p.id, "warm_tip", "");
+        return db_exec(db, "UPDATE projects SET warm_at = 0 WHERE id = " + str(p.id));
+    }
+    return ok;
+}
+
+fn project_usage() -> str {
+    return "project new <name> --repo <path> [--base <rev>] [--test \"<cmd>\"] [--setup \"<cmd>\"] [--copy \"<cmd>\"] \"<goal>\"\n" +
+        "       agentNet project <name> [diff | decide \"<topic>\" \"<what>\" [\"<why>\"] | learned \"<what>\" | set <test|setup|copy|goal> \"<value>\" | close]";
+}
+
+fn project_failed(db: Db, msg: str) -> int {
+    let _c = db_close(db);
+    eprint("agentNet project: " + msg);
+    return 1;
+}
+
+// agentNet project ...
+fn cmd_project(args: list str) -> int {
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet project: " + oe.msg); return 1; }
+    if (len(args) == 0) {
+        let ps = projects_by(db, "ORDER BY id");
+        for (i in 0..len(ps)) { print(ps[i].name + " (" + ps[i].state + "): " + plain_line(ps[i].goal, 100)); }
+        if (len(ps) == 0) { print("no projects yet"); }
+        let _c = db_close(db);
+        return 0;
+    }
+    if (args[0] == "new") {
+        let mut p = project_none();
+        let mut base = "";
+        let mut i = 1;
+        while (i < len(args)) {
+            let a = args[i];
+            if (a == "--repo" || a == "--base" || a == "--test" || a == "--setup" || a == "--copy") {
+                if (i + 1 >= len(args)) { let _c = db_close(db); return usage_error(a + " needs a value"); }
+                if (a == "--repo") { p.repo = args[i + 1]; }
+                if (a == "--base") { base = args[i + 1]; }
+                if (a == "--test") { p.test_cmd = args[i + 1]; }
+                if (a == "--setup") { p.setup_cmd = args[i + 1]; }
+                if (a == "--copy") { p.copy_cmd = args[i + 1]; }
+                i = i + 2;
+            }
+            else if (p.name == "") { p.name = a; i = i + 1; }
+            else if (p.goal == "") { p.goal = a; i = i + 1; }
+            else { let _c = db_close(db); return usage_error(project_usage()); }
+        }
+        if (p.name == "" || p.repo == "" || p.goal == "") { let _c = db_close(db); return usage_error(project_usage()); }
+        let (msg, e) = project_new(db, dir, p, base);
+        if (e != ok) { return project_failed(db, e.msg); }
+        let _c = db_close(db);
+        print(msg);
+        return 0;
+    }
+    let (p, fe) = project_find(db, args[0]);
+    if (fe != ok) { return project_failed(db, fe.msg); }
+    let n = len(args);
+    let mut out = "";
+    let mut e = ok;
+    if (n == 1) { out = project_text(db, dir, p); }
+    else if (args[1] == "diff" && n == 2) {
+        let (path, text, de) = project_diff_text(dir, p);
+        out = text + "\n\nall of it: " + path;
+        e = de;
+    }
+    else if (args[1] == "decide" && (n == 4 || n == 5)) {
+        let mut why = "";
+        if (n == 5) { why = args[4]; }
+        let (msg, de) = project_decide(db, dir, p, args[2], args[3], why);
+        out = msg;
+        e = de;
+    }
+    else if (args[1] == "learned" && n == 3) {
+        let (fresh, le) = learn(db, p.id, "", args[2]);
+        out = "noted";
+        if (!fresh) { out = "that's noted already"; }
+        else { team_refresh(db, dir, p.id); }
+        e = le;
+    }
+    else if (args[1] == "set" && n == 4) { e = project_change(db, p, args[2], args[3]); out = args[2] + " is set"; }
+    else if (args[1] == "close" && n == 2) {
+        let ts = running_in(db, p.id, 0);
+        if (len(ts) > 0) { return project_failed(db, "it still has tasks running; cancel them first"); }
+        e = db_exec(db, "UPDATE projects SET state = 'closed' WHERE id = " + str(p.id));
+        out = "closed; what it made stays in " + team_repo(dir, p.id);
+    }
+    else { let _c = db_close(db); return usage_error(project_usage()); }
+    if (e != ok) { return project_failed(db, e.msg); }
+    let _c = db_close(db);
+    print(str_trim_right(out));
+    return 0;
+}
+
+// agentNet landing <id> let-in | turn-down "<why>": a held part's fate.
+fn cmd_landing(args: list str) -> int {
+    let yes = len(args) == 2 && args[1] == "let-in";
+    let no = len(args) == 3 && args[1] == "turn-down";
+    if (!yes && !no) { return usage_error("landing <id> let-in | turn-down \"<why>\""); }
+    let (db, dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet landing: " + oe.msg); return 1; }
+    let mut why = "";
+    if (no) { why = args[2]; }
+    let (msg, e) = landing_decide(db, dir, int(args[0]), yes, why);
+    let _c = db_close(db);
+    if (e != ok) { eprint("agentNet landing: " + e.msg); return 1; }
+    print(msg);
+    return 0;
+}

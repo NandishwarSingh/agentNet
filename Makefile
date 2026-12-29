@@ -8,7 +8,7 @@ all: build/agentNet
 toolchain:
 	@sh tools/toolchain.sh
 
-build/gen/profiles.simp: $(wildcard profiles/*.sb) $(wildcard boss/*.md) tools/embed_profiles.sh
+build/gen/profiles.simp: $(wildcard profiles/*) $(wildcard boss/*.md) tools/embed_profiles.sh
 	@sh tools/embed_profiles.sh
 
 build/agentNet: $(wildcard src/*.simp) build/gen/profiles.simp toolchain/simple.ref | toolchain
@@ -20,6 +20,7 @@ test: build/agentNet
 	@sh tests/unit/run.sh
 	@sh tests/scenarios/run.sh
 	@sh tests/regressions/run.sh
+	@sh tests/team/run.sh
 	@sh tests/privacy/run.sh
 
 # Copy to a new file and rename it over the old one: copying straight over

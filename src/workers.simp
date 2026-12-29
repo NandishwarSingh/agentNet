@@ -25,14 +25,15 @@ struct Worker {
     state: str,
     port_lo: int,
     kind: str,      // the program it runs: command-code or claude
+    held: bool,     // the owner paused it: it gets no new tasks
 }
 
 fn worker_none() -> Worker {
-    return Worker { name: "", sandbox: "", adopted: false, model: "", effort: "", state: "", port_lo: 0, kind: kind_command_code() };
+    return Worker { name: "", sandbox: "", adopted: false, model: "", effort: "", state: "", port_lo: 0, kind: kind_command_code(), held: false };
 }
 
 fn worker_cols() -> str {
-    return "name, sandbox, adopted, model, effort, state, port_lo, kind";
+    return "name, sandbox, adopted, model, effort, state, port_lo, kind, held";
 }
 
 fn worker_row(st: Stmt) -> Worker {
@@ -45,7 +46,15 @@ fn worker_row(st: Stmt) -> Worker {
         state: column_text(st, 5),
         port_lo: column_int(st, 6),
         kind: column_text(st, 7),
+        held: column_int(st, 8) != 0,
     };
+}
+
+// A worker's state for people and for the boss.
+fn state_text(state: str, held: bool) -> str {
+    if (!held || state == "removing") { return state; }
+    if (state == "ready") { return "paused by you"; }
+    return state + ", paused by you";
 }
 
 fn worker_get(db: Db, name: str) -> (Worker, bool, error) {
@@ -198,6 +207,11 @@ fn agentnet_service_pid() -> int {
 fn box_run_reading(home: str, port_lo: int, name: str, extra_read: list str, cmd: list str, limit_ms: int) -> (str, str, int, error) {
     let (j0, se) = job_start(home, port_lo, name, extra_read, cmd, limit_ms);
     if (se != ok) { return "", "", -1, se; }
+    let (out, err, code, e) = job_watch(j0, cmd, limit_ms);
+    return out, err, code, e;
+}
+
+fn job_watch(j0: Job, cmd: list str, limit_ms: int) -> (str, str, int, error) {
     let mut j = j0;
     j.keep = 0;
     while (job_open(j) && !job_late(j)) {
@@ -238,7 +252,11 @@ fn box_run(home: str, port_lo: int, name: str, cmd: list str, limit_ms: int) -> 
 // Is Command Code logged in inside this sandbox?
 fn login_ok(home: str, port_lo: int, name: str) -> (bool, str) {
     let (p, _pe) = program_for(kind_command_code(), home);
-    let (out, code, e) = box_run(home, port_lo, name, login_status_cmd(kind_command_code(), p), 60000);
+    let cmd = login_status_cmd(kind_command_code(), p);
+    let (j, se) = job_start_program(home, port_lo, p.reads, program_env(p, name, home, port_lo), cmd, 60000);
+    if (se != ok) { return false, se.msg; }
+    let (so, serr, code, e) = job_watch(j, cmd, 60000);
+    let out = so + serr;
     if (e != ok) { return false, e.msg; }
     if (logged_in(kind_command_code(), out, code)) { return true, ""; }
     let mut why = str_trim(out);
@@ -263,6 +281,17 @@ fn box_exec(w: Worker, p: Program, cmd: list str) -> error {
     return proc_exec(sandbox_exec_path(), sargs, program_env(p, w.name, w.sandbox, w.port_lo));
 }
 
+// Become the worker's agent program, on this terminal.
+fn program_exec(w: Worker, p: Program, cmd: list str) -> error {
+    let (sargs0, ae) = box_start(w.sandbox, w.port_lo, p.reads, list str);
+    if (ae != ok) { return ae; }
+    let mut sargs = sargs0;
+    for (i in 0..len(cmd)) { push(sargs, cmd[i]); }
+    let ce = change_dir(w.sandbox);
+    if (ce != ok) { return ce; }
+    return proc_exec(sandbox_exec_path(), sargs, program_env(p, w.name, w.sandbox, w.port_lo));
+}
+
 // Log a worker in to its program on this terminal.
 fn login_exec(w: Worker) -> error {
     let (p, pe) = program_for(w.kind, w.sandbox);
@@ -272,7 +301,19 @@ fn login_exec(w: Worker) -> error {
         print("open the link it prints, sign in with the account this worker should use, and paste the code from that page here");
     }
     print("once it's logged in, the service marks " + w.name + " ready within a few seconds (agentNet up if it isn't running)");
-    return box_exec(w, p, login_cmd(w.kind, p));
+    // the program is started by sandbox-exec (guard.simp), so the shell that
+    // runs the steps is outside the sandbox, and runs nothing else
+    let (sargs, ae) = box_start(w.sandbox, w.port_lo, p.reads, list str);
+    if (ae != ok) { return ae; }
+    let mut a = list str;
+    push(a, "-c");
+    push(a, login_script(w.kind));
+    push(a, sandbox_exec_path());
+    for (i in 0..len(sargs)) { push(a, sargs[i]); }
+    for (i in 0..len(p.start)) { push(a, p.start[i]); }
+    let ce = change_dir(w.sandbox);
+    if (ce != ok) { return ce; }
+    return proc_exec("/bin/sh", a, program_env(p, w.name, w.sandbox, w.port_lo));
 }
 
 // agentNet login <name>: log a worker in, for the first time or again.
@@ -423,7 +464,7 @@ fn add_worker(name: str, kind_in: str, adopt: str, model: str, effort: str) -> (
         }
         state = "ready";
     }
-    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo, kind: kind };
+    let w = Worker { name: name, sandbox: home, adopted: adopt != "", model: model, effort: effort, state: state, port_lo: port_lo, kind: kind, held: false };
     let ie = worker_insert(db, w);
     let _c = db_close(db);
     if (ie != ok) { return worker_none(), "", ie; }
@@ -448,19 +489,62 @@ fn cmd_ls(args: list str) -> int {
     // effort never run into the sandbox path
     let mut models = list str;
     let mut mw = len("MODEL");
+    let mut sw = 11;
     for (i in 0..len(ws)) {
         let mut model = kind_model(ws[i].kind, ws[i].model, "default");
         if (ws[i].effort != "") { model = model + " (" + ws[i].effort + ")"; }
         push(models, model);
         if (len(model) > mw) { mw = len(model); }
+        let state = state_text(ws[i].state, ws[i].held);
+        if (len(state) > sw) { sw = len(state); }
     }
-    print(pad("NAME", 14) + pad("STATE", 13) + pad("PORTS", 13) + pad("MODEL", mw + 2) + "SANDBOX");
+    print(pad("NAME", 14) + pad("STATE", sw + 2) + pad("PORTS", 13) + pad("MODEL", mw + 2) + "SANDBOX");
     for (i in 0..len(ws)) {
         let w = ws[i];
         let mut sb = w.sandbox;
         if (w.adopted) { sb = sb + " (adopted)"; }
-        print(pad(w.name, 14) + pad(w.state, 13) + pad(str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1), 13) + pad(models[i], mw + 2) + sb);
+        print(pad(w.name, 14) + pad(state_text(w.state, w.held), sw + 2) + pad(str(w.port_lo) + "-" + str(w.port_lo + port_block_size() - 1), 13) + pad(models[i], mw + 2) + sb);
     }
+    return 0;
+}
+
+// Pause a worker, or let it go on. A paused one gets no new tasks and
+// finishes the one it has. Returns a line saying what happens now.
+fn worker_hold(db: Db, name: str, hold: bool) -> (str, error) {
+    let (w, found, ge) = worker_get(db, name);
+    if (ge != ok) { return "", ge; }
+    if (!found) { return "", fail("no worker called " + name); }
+    if (w.state == "removing") { return "", fail(name + " is being removed"); }
+    let (st, pe) = db_prepare(db, "UPDATE workers SET held = ?, updated_at = ? WHERE name = ?");
+    if (pe != ok) { return "", pe; }
+    let mut held = 0;
+    if (hold) { held = 1; }
+    let _1 = bind_int(st, 1, held);
+    let _2 = bind_int(st, 2, unix_ms());
+    let _3 = bind_text(st, 3, name);
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    if (se != ok) { return "", se; }
+    if (hold) {
+        let (t, busy) = running_task_on(db, name);
+        if (busy) { return name + " is paused: it finishes task " + str(t.id) + " and then takes no more", ok; }
+        return name + " is paused: it takes no tasks until agentNet resume " + name, ok;
+    }
+    if (w.state == "ready") { return name + " takes tasks again", ok; }
+    return name + " isn't paused by you any more, but it's " + w.state, ok;
+}
+
+// agentNet pause <name> and agentNet resume <name>
+fn cmd_hold(args: list str, hold: bool) -> int {
+    let mut cmd = "resume";
+    if (hold) { cmd = "pause"; }
+    if (len(args) != 1) { return usage_error(cmd + " <name>"); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet " + cmd + ": " + oe.msg); return 1; }
+    let (msg, he) = worker_hold(db, args[0], hold);
+    let _c = db_close(db);
+    if (he != ok) { eprint("agentNet " + cmd + ": " + he.msg); return 1; }
+    print(msg);
     return 0;
 }
 
@@ -533,7 +617,14 @@ fn cmd_exec(args: list str) -> int {
     let (p, pe) = program_for(w.kind, w.sandbox);
     if (pe != ok) { eprint("agentNet exec: " + pe.msg); return 1; }
     // Claude Code isn't in a folder on the sandbox's PATH
-    if (w.kind == kind_claude() && cmd[0] == "claude") { cmd[0] = p.exe; }
+    if ((w.kind == kind_claude() && cmd[0] == "claude") || cmd[0] == "command-code") {
+        // the program itself: started the way a run starts it
+        let mut own = p.start;
+        for (i in 1..len(cmd)) { push(own, cmd[i]); }
+        let xs = program_exec(w, p, own);
+        eprint("agentNet exec: " + xs.msg);
+        return 1;
+    }
     let xe = box_exec(w, p, cmd);
     eprint("agentNet exec: " + xe.msg);
     return 1;

@@ -91,8 +91,8 @@ fn main() -> int {
     o.resume = "s1";
     o.dir = "/b/c1/agentnet/tasks/7/repo";
     print("command: " + str_join(claude_run_cmd("/x/claude", "/b/c1", "--help me", o), " "));
-    print("settings, repo outside the home: " + claude_settings("/b/c1", "/b/other/repo"));
-    print("settings, no repo: " + claude_settings("/b/c1", ""));
+    print("settings, repo outside the home: " + claude_settings("/b/c1", "/b/other/repo", ""));
+    print("settings, no repo: " + claude_settings("/b/c1", "", ""));
     let bare = parse_lines("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not logged in\"}");
     print("a result without a session: " + bare.outcome + " [" + bare.error_text + "]");
     return 0;

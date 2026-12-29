@@ -7,6 +7,7 @@ cd "$(dirname "$0")/../.." || exit 1
 if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP scenario/claude (needs macOS)"; exit 0; fi
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state" AGENTNET_LOGIN_CHECK_MS=300 AGENTNET_RETRY_BASE_MS=300
 trap '"$bin" down > /dev/null 2>&1; rm -rf "$tmp"' EXIT
 fail=0
@@ -50,7 +51,7 @@ wait_for 20 'db "SELECT verify FROM tasks WHERE id = 1" | grep -q "^passed"' && 
 db "SELECT detail FROM events WHERE task_id = 1 AND kind = 'done'" | grep -q '3 turns, 3 tool calls, 51644 tokens in, 401 out, claude 2.1.357; 1 file(s) changed' && ok "its turns, tokens and version are recorded, its own settings file isn't a change" || no "detail: $(db "SELECT detail FROM events WHERE task_id = 1 AND kind = 'done'")"
 
 args=$(tr '\n' ' ' < "$c/claude-args")
-miss=""; for a in "--output-format stream-json" "--strict-mcp-config" "--setting-sources project" "--dangerously-skip-permissions" "--model opus" "--effort xhigh"; do case "$args" in *"$a"*) ;; *) miss="$miss [$a]" ;; esac; done
+miss=""; for a in "--output-format stream-json" "--strict-mcp-config" "--setting-sources  --settings" "--dangerously-skip-permissions" "--model opus" "--effort xhigh"; do case "$args" in *"$a"*) ;; *) miss="$miss [$a]" ;; esac; done
 [ -z "$miss" ] && ok "it runs with its model and effort, without the repo's MCP servers or its home's settings" || no "missing:$miss"
 real=$(cd "$c" && pwd -P); miss=""
 for f in "" /agentnet /agentnet/tasks /agentnet/tasks/1; do for n in CLAUDE.md CLAUDE.local.md ".claude/**"; do case "$args" in *"\"$real$f/$n\""*) ;; *) miss="$miss [$f/$n]" ;; esac; done; done

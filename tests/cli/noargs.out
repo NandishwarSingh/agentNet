@@ -1,12 +1,15 @@
 agentNet: no command given
 usage: agentNet <command> [arguments]
 
+  connect               give your Claude Code sessions agentNet's tools; disconnect undoes it
   up [--no-boss]        start the service, then the boss (Claude Code) here
   down                  stop the service, the boss and every worker
   add <name> [--kind command-code|claude] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                         add a worker (and log it in), or adopt a sandbox
   login <name>          log a worker in, for the first time or again
   rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
+  pause <name>          give a worker no new tasks; it finishes the one it has
+  resume <name>         give a paused worker tasks again
   ls                    workers, their state, test ports, model and sandbox
   run <name> "<prompt>" [--max-turns N] [--timeout S]
                         run one prompt on a worker now and show the result
@@ -14,9 +17,20 @@ usage: agentNet <command> [arguments]
                         run a command in a worker's sandbox
   task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
                         queue a task
+  task "<question>" --research [--worker <name>] ...
+                        queue a question to answer from the web; every quote is checked against its page
+  project new <name> --repo <path> [--test "<cmd>"] [--setup "<cmd>"] "<goal>"
+                        start a project that several workers build together
+  project [<name> [diff|decide|learned|set|close] ...]
+                        the projects, one of them, what it made, or settle something for its workers
+  task "<instructions>" --project <name> [--title "<title>"] [--after <task>,<task>] ...
+                        queue a piece of a project
+  landing <id> let-in|turn-down "<why>"
+                        decide about a part that's held for you
+  wait <task>... [--all]  return when one needs you, or with --all when every one is over
   tasks [--state <state>]  the tasks and where each stands
   cancel <task>         cancel a task
-  answer <task> "<text>"  answer a task, or send it back with feedback
+  answer <task> "<text>"  answer a task, tell a running one something, or send it back with feedback
   verify <task>         check a done task's work again
   status [--watch]      workers, tasks and the queue; --watch redraws it every second
   logs <task>           a task's output so far

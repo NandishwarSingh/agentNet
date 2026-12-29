@@ -9,6 +9,9 @@ import "tasks.simp";
 import "workers.simp";
 import "settings.simp";
 import "claude.simp";
+import "facts.simp";
+import "brain.simp";
+import "project_cmds.simp";
 
 // The full commit id `rev` names in the git repo at `repo`.
 fn git_commit(repo: str, rev: str) -> (str, error) {
@@ -31,24 +34,33 @@ fn one_line(s: str, max: int) -> str {
     return out;
 }
 
+// agentNet task "<question>" --research [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
 // agentNet task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
 fn cmd_task(args: list str) -> int {
     let mut t = task_none();
     let mut repo = "";
     let mut base = "HEAD";
     let mut route = "";
+    let mut research = false;
+    let mut based = false;
+    let mut project = "";
+    let mut after = "";
     let mut i = 0;
     while (i < len(args)) {
         let a = args[i];
-        if (a == "--repo" || a == "--base" || a == "--test" || a == "--route" || a == "--worker" || a == "--model" || a == "--effort") {
+        if (a == "--research") { research = true; i = i + 1; continue; }
+        if (a == "--repo" || a == "--base" || a == "--test" || a == "--route" || a == "--worker" || a == "--model" || a == "--effort" || a == "--project" || a == "--title" || a == "--after") {
             if (i + 1 >= len(args) || len(args[i + 1]) == 0) { return usage_error(a + " needs a value"); }
             if (a == "--repo") { repo = args[i + 1]; }
-            if (a == "--base") { base = args[i + 1]; }
+            if (a == "--base") { base = args[i + 1]; based = true; }
             if (a == "--test") { t.test_cmd = args[i + 1]; }
             if (a == "--route") { route = args[i + 1]; }
             if (a == "--worker") { t.want_worker = args[i + 1]; }
             if (a == "--model") { t.model = args[i + 1]; }
             if (a == "--effort") { t.effort = args[i + 1]; }
+            if (a == "--project") { project = args[i + 1]; }
+            if (a == "--title") { t.title = args[i + 1]; }
+            if (a == "--after") { after = args[i + 1]; }
             i = i + 2;
         } else if (len(a) > 0 && a[0] == '-') {
             return usage_error("task: unknown option " + a);
@@ -60,10 +72,32 @@ fn cmd_task(args: list str) -> int {
         }
     }
     if (t.instructions == "") { return usage_error("task: what should be done? agentNet task \"<instructions>\" --repo <path>"); }
-    if (repo == "") { return usage_error("task: which repo? --repo <path>"); }
-    let (db, _dir, oe) = open_state();
+    if (research && (repo != "" || based || t.test_cmd != "")) { return usage_error("task: --research has its own repo and check, so no --repo, --base or --test"); }
+    if (project != "" && (repo != "" || based || research)) { return usage_error("task: a piece of a project starts from the project's own copy, so no --repo, --base or --research"); }
+    if (project == "" && (after != "" || t.title != "")) { return usage_error("task: --after and --title are for pieces of a --project"); }
+    if (repo == "" && !research && project == "") { return usage_error("task: which repo? --repo <path>, or --research for a question to answer from the web"); }
+    let (db, dir, oe) = open_state();
     if (oe != ok) { eprint("agentNet task: " + oe.msg); return 1; }
-    let (id, msg, qe) = queue_task(db, t.instructions, repo, base, t.test_cmd, route, t.want_worker, t.model, t.effort);
+    if (research) {
+        let (r, pe) = research_repo(dir);
+        if (pe != ok) { let _c = db_close(db); eprint("agentNet task: " + pe.msg); return 1; }
+        repo = r;
+        t.test_cmd = research_check();
+    }
+    let mut ids = list int;
+    let mut project_id = 0;
+    if (project != "") {
+        let (p, found) = project_named(db, project);
+        if (!found) { let _c = db_close(db); eprint("agentNet task: no project called " + project); return 1; }
+        if (p.state != "open") { let _c = db_close(db); eprint("agentNet task: the project " + project + " is " + p.state); return 1; }
+        let (some, ae) = after_ids(db, p.id, after);
+        if (ae != ok) { let _c = db_close(db); eprint("agentNet task: " + ae.msg); return 1; }
+        ids = some;
+        project_id = p.id;
+        repo = p.repo;
+        base = p.base;
+    }
+    let (id, msg, qe) = queue_piece(db, project_id, t.title, ids, t.instructions, repo, base, t.test_cmd, route, t.want_worker, t.model, t.effort);
     let _c = db_close(db);
     if (qe != ok) { eprint("agentNet task: " + qe.msg); return 1; }
     let _i = id;
@@ -85,6 +119,13 @@ fn kind_for_any(db: Db) -> str {
 // in the worker, model and effort the caller left empty. Returns the id and a
 // one-line description.
 fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str, route: str, worker_in: str, model_in: str, effort_in: str) -> (int, str, error) {
+    let (id, msg, e) = queue_piece(db, 0, "", list int, instructions, repo, base_in, test_cmd, route, worker_in, model_in, effort_in);
+    return id, msg, e;
+}
+
+// queue_task for a piece of a project (project_id 0 for a task on its own),
+// which waits for the tasks in `after`.
+fn queue_piece(db: Db, project_id: int, title: str, after: list int, instructions: str, repo: str, base_in: str, test_cmd: str, route: str, worker_in: str, model_in: str, effort_in: str) -> (int, str, error) {
     if (len(str_trim(instructions)) == 0) { return 0, "", fail("the task has no instructions"); }
     let mut base = base_in;
     if (base == "") { base = "HEAD"; }
@@ -125,13 +166,20 @@ fn queue_task(db: Db, instructions: str, repo: str, base_in: str, test_cmd: str,
     t.model = model;
     t.effort = effort;
     if (model != "" || effort != "") { t.made_for = runs_on; }
-    let (id, ce) = task_create(db, t);
+    t.project_id = project_id;
+    t.title = plain_line(title, 80);
+    let (id, ce) = task_create_after(db, t, after);
     if (ce != ok) { return 0, "", ce; }
     let mut who = "any worker";
     if (worker != "") { who = worker; }
     if (route != "") {
         let on = str_trim(model + " " + effort);
         if (on == "") { who = who + " (" + route + ")"; } else { who = who + " (" + route + ": " + on + ")"; }
+    }
+    if (project_id > 0) {
+        let mut then = "";
+        for (i in 0..len(after)) { if (i == 0) { then = ", after " + str(after[i]); } else { then = then + " and " + str(after[i]); } }
+        return id, "queued piece " + str(id) + " for " + who + then + ": " + title_of(t), ok;
     }
     return id, "queued task " + str(id) + " for " + who + ": " + real + " at " + substr(sha, 0, 12), ok;
 }

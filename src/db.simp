@@ -139,6 +139,86 @@ fn migrations() -> list Migration {
             "UPDATE tasks SET made_for = COALESCE((SELECT kind FROM workers WHERE name = CASE WHEN want_worker != '' THEN want_worker ELSE worker END), 'command-code') " +
             "WHERE model != '' OR effort != '';",
     });
+    // the owner's own pause, apart from the state: a limit that ends or a
+    // login that works must not end it
+    push(out, Migration {
+        name: "20261224053000_worker_held",
+        sql: "ALTER TABLE workers ADD COLUMN held INTEGER NOT NULL DEFAULT 0;",
+    });
+    // projects: what a team shares (brain.simp), its pieces of work, and
+    // the line they land through
+    push(out, Migration {
+        name: "20261229150000_projects",
+        sql: "CREATE TABLE projects (" +
+            "id INTEGER PRIMARY KEY, " +
+            "name TEXT NOT NULL UNIQUE, " +
+            "repo TEXT NOT NULL, " +
+            "base TEXT NOT NULL, " +
+            "tip TEXT NOT NULL, " +
+            "goal TEXT NOT NULL, " +
+            "test_cmd TEXT NOT NULL DEFAULT '', " +
+            "setup_cmd TEXT NOT NULL DEFAULT '', " +
+            "copy_cmd TEXT NOT NULL DEFAULT '', " +
+            "warm INTEGER NOT NULL DEFAULT 0, " +
+            "warm_tip TEXT NOT NULL DEFAULT '', " +
+            "warm_at INTEGER NOT NULL DEFAULT 0, " +
+            "warm_error TEXT NOT NULL DEFAULT '', " +
+            "state TEXT NOT NULL DEFAULT 'open', " +
+            "created_at INTEGER NOT NULL);" +
+            "CREATE TABLE decisions (" +
+            "id INTEGER PRIMARY KEY, " +
+            "project_id INTEGER NOT NULL, " +
+            "topic TEXT NOT NULL, " +
+            "text TEXT NOT NULL, " +
+            "why TEXT NOT NULL DEFAULT '', " +
+            "replaced_by INTEGER NOT NULL DEFAULT 0, " +
+            "at INTEGER NOT NULL);" +
+            "CREATE TABLE lessons (" +
+            "id INTEGER PRIMARY KEY, " +
+            "project_id INTEGER NOT NULL, " +
+            "worker TEXT NOT NULL DEFAULT '', " +
+            "text TEXT NOT NULL, " +
+            "dropped INTEGER NOT NULL DEFAULT 0, " +
+            "at INTEGER NOT NULL);" +
+            "CREATE TABLE landings (" +
+            "id INTEGER PRIMARY KEY, " +
+            "project_id INTEGER NOT NULL, " +
+            "task_id INTEGER NOT NULL, " +
+            "worker TEXT NOT NULL, " +
+            "last INTEGER NOT NULL DEFAULT 0, " +
+            "what TEXT NOT NULL, " +
+            "base TEXT NOT NULL, " +
+            "tree TEXT NOT NULL DEFAULT '', " +
+            "state TEXT NOT NULL DEFAULT 'waiting', " +
+            "approved INTEGER NOT NULL DEFAULT 0, " +
+            "commit_id TEXT NOT NULL DEFAULT '', " +
+            "files INTEGER NOT NULL DEFAULT 0, " +
+            "detail TEXT NOT NULL DEFAULT '', " +
+            "at INTEGER NOT NULL, " +
+            "settled_at INTEGER NOT NULL DEFAULT 0);" +
+            "CREATE INDEX landings_by_state ON landings(state);" +
+            "CREATE TABLE touches (" +
+            "task_id INTEGER NOT NULL, " +
+            "path TEXT NOT NULL, " +
+            "kind TEXT NOT NULL, " +
+            "at INTEGER NOT NULL, " +
+            "PRIMARY KEY (task_id, path, kind));" +
+            "CREATE TABLE notes (" +
+            "id INTEGER PRIMARY KEY, " +
+            "task_id INTEGER NOT NULL, " +
+            "kind TEXT NOT NULL, " +
+            "text TEXT NOT NULL, " +
+            "at INTEGER NOT NULL, " +
+            "read_at INTEGER NOT NULL DEFAULT 0);" +
+            "CREATE INDEX notes_by_task ON notes(task_id);" +
+            "CREATE TABLE task_after (" +
+            "task_id INTEGER NOT NULL, " +
+            "after_id INTEGER NOT NULL, " +
+            "PRIMARY KEY (task_id, after_id));" +
+            "ALTER TABLE tasks ADD COLUMN project_id INTEGER NOT NULL DEFAULT 0;" +
+            "ALTER TABLE tasks ADD COLUMN title TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE tasks ADD COLUMN sent_back INTEGER NOT NULL DEFAULT 0;",
+    });
     return out;
 }
 

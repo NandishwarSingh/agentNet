@@ -1,7 +1,7 @@
 # How a task runs
 
 This page follows one task from `agentNet task` (or the boss's `task_create`)
-to the verdict, and covers answers, handoffs and the limits on each step. The
+to the verdict, and covers research, answers, handoffs and the limits on each step. The
 code is in src/service.simp, src/workspace.simp, src/verify.simp and
 src/fleet.simp.
 
@@ -49,6 +49,14 @@ the oldest queued task that fits, as long as fewer than `max-workers` tasks
 are running (4 unless you `agentNet set max-workers N`, from 1 to 64). A task
 waiting out a retry delay isn't claimed until the delay is over. Workers that
 are `needs-login`, `paused` or being removed get nothing.
+
+`agentNet pause <name>` stops a worker from getting tasks until
+`agentNet resume <name>`. It finishes the task it has first. This pause is
+yours and is kept apart from the state: a plan's limit that ends, a login or a
+restart of the service doesn't end it. Tasks pinned to the worker wait for it.
+
+A piece of a [project](projects.md) also waits for the project's setup, and for
+the tasks it was queued to come `--after`.
 
 ## The workspace
 
@@ -135,15 +143,36 @@ once; more wait their turn:
 
 1. It clones the repo at the base commit and applies `changes.diff` with
    `git apply --index`. A diff that doesn't apply fails the check.
-2. It runs the test command at the clone's root with `sh -c`. Exit 0 passes;
-   anything else fails, and the verdict keeps the last 20 lines of output.
+2. It runs the test command at the clone's root with `sh -c`. Exit 0 passes,
+   and a test that runs out of time fails.
+3. When the test exits with anything else, it runs once more without the
+   changes: the same command, limits and test ports, in a second clone at the
+   base commit in the same home.
 
-Setting up has 10 minutes and the test 20. The full output goes to
-`~/.agentnet/tasks/<id>/verify.log`. `agentNet verify <id>` runs the check
-again by hand.
+The second run decides what a failing test means:
 
-The check ends when the test command does, and anything it left running is
-killed.
+| Without the changes | Verdict |
+|---|---|
+| It passes | `failed: <command> exited <code>` |
+| It fails too | the same, and a second line says it also fails without the changes |
+| It fails too, and both outputs have "operation not permitted" in them | `couldn't check: <command> needs something the check's sandbox refuses, and fails the same way without the changes` |
+| It can't be set up, or runs out of time | `failed: <command> exited <code>` |
+
+Each verdict ends with the last 20 lines of the task's own run. "Couldn't
+check" is neither passed nor failed: the sandbox refused something the test
+needs, such as a random localhost port, so the check can't tell whether the
+changes work. `agentNet status` and `agentNet stats` show it as `unsure`. A
+line about xcrun's cache (`xcrun_db`) doesn't count: Apple's make and cc print
+it on every run in the sandbox and work without that cache.
+
+Setting up has 10 minutes and the test 20, and so do the second clone and the
+second run. The full output goes to `~/.agentnet/tasks/<id>/verify.log`: the
+task's own, then, if there was a second run, a line
+`--- the same test without the changes ---` and that run's.
+`agentNet verify <id>` runs the check again by hand.
+
+A run of the test ends when the test command does, and anything it left
+running is killed.
 
 The test runs with HOME set to the check's own folder and the same limits as a
 worker, so it can't use anything under your home: no pip, npm or cargo caches
@@ -153,6 +182,44 @@ Apple's xcrun writes a cache to the per-user temp folder, which the sandbox
 blocks, so a test that compiles through Xcode may fail in the check.
 
 A task without a test command is reported as done but not checked.
+
+## Research tasks
+
+`agentNet task "<question>" --research` (or `research: true` in `task_create`)
+queues a question to answer from the web. It's a task like any other, in a
+clone of an empty repo that agentNet keeps at `~/.agentnet/research`, so
+retries, handoffs, questions and answers work the same. The worker writes
+`facts.json`:
+
+```json
+{"facts": [{"claim": "The course costs $449",
+            "url": "https://example.com/course",
+            "quote": "Enroll today for $449"}],
+ "not_found": ["how many people take the exam each year"]}
+```
+
+Its check is `agentNet check-facts facts.json`, run in the check's sandbox. It
+opens each url once with curl (8 at a time, 25 seconds and 8 MB each) and looks
+for the quote in the page's text, then in its source, since some pages keep
+their text in a script. Only letters and digits are compared, so quote marks,
+spaces and currency signs don't matter, but a number has to be the whole number:
+"$449" isn't found in "$4,490". `...` in a quote stands for up to 400 skipped
+letters, or for more when the piece after it is long, and then the result says the
+parts are far from each other. PDFs are read when `pdftotext` is installed. Each fact gets one of these:
+
+| Mark | Meaning |
+|---|---|
+| `on the page` | The quote is there. If a number in the claim isn't in the quote, it says which |
+| `NOT on the page` | The page opened and the quote isn't there: the task fails. It may still be real: a site can show other prices by country, or fill them in with a script, which curl doesn't run |
+| `couldn't open` | No answer, an error page or an empty one. The task fails only for other reasons, and when no page opened at all it's "couldn't check" |
+
+A fact without a claim, a full url and a quote of at least 12 letters or digits
+in one piece is a fault, and so is an answer without a `not_found` list or with nothing in
+it. A fault fails the task. There's no second run without the changes.
+
+"On the page" means the page says it. Whether the page is right, and whether the
+claim follows from the quote, is for whoever asked to judge. `task_result` shows
+every fact with its mark, its quote and its url.
 
 ## Failures
 
@@ -187,12 +254,20 @@ Some failures are handled without the boss:
 
 ## Events
 
-`agentNet events` prints a line for each of these and nothing else:
+A session waits for its own tasks with `agentNet wait <task>...`. It ends as soon
+as one of them has a verdict, failed, asks something or was cancelled, prints
+that line and names the ones still going. With `--all` it ends when all are over,
+or one asks something. It also ends, with exit code 1, when the service isn't
+running or no worker could take a queued task for 10 seconds, and says why.
+
+`agentNet events` prints a line for each of these and nothing else, for every
+task:
 
 ```text
 2026-12-21T21:50:25.242Z task 1 passed its check
 2026-12-21T21:51:06.898Z task 2 failed its check: grep -q good README.md exited 1
 <time> task 3 is done but wasn't checked: the task has no test command
+<time> task 3 couldn't be checked: make test needs something the check's sandbox refuses, and fails the same way without the changes
 <time> task 4 (w1) failed: <reason>
 <time> task 5 (w1) needs an answer: <first line of the question>
 <time> task 6 (w1) is stalled: 5 min of thinking without using a tool; it's started again if that goes on
@@ -227,6 +302,10 @@ failed or needs-input task back in the queue with the text attached:
 
 The old verdict is cleared and the check runs again on the new diff.
 
+A running task hears the text too, without stopping: it comes with the result
+of the worker's next step, or instead of its next write if that's sooner. A
+queued task can't be answered.
+
 The prompt tells workers to decide small things themselves and say what they
 chose. When a worker can't go on without a decision, it ends its run with a
 message starting with `QUESTION:`. Its changes so far are saved, the task goes
@@ -251,11 +330,11 @@ with `partial.diff` applied and the handoff note in its prompt.
 |---|---|
 | Runs at once | `max-workers`, 4 by default |
 | Turns per run | 100 |
-| One worker run | 30 minutes, continued once |
+| One worker run | 30 minutes, continued once; in a project, 20 minutes without a changed file and 4 hours in all |
 | Thinking without using a tool | 5 minutes to the boss's warning, 8 to a restart |
 | Making the workspace | 10 minutes |
-| Setting up the check | 10 minutes |
-| The test command | 20 minutes |
+| Setting up the check | 10 minutes, and again for a second run |
+| The test command | 20 minutes, and again for a second run |
 | Connection retries | 5 tries, waiting 30 s, 1, 2 and 4 min |
 | Crash retries | 3 tries, waiting 5 s and 10 s |
 | Tries at starting a task | 2, the first one pausing the worker for 30 minutes |
@@ -272,7 +351,10 @@ with `partial.diff` applied and the handoff note in its prompt.
   service.log           one line for each thing the service did
   boxes/<name>/         homes of the workers agentNet made
   tasks/<id>/           changes.diff, verify.log, events.ndjson; partial.diff and handoff.txt after a handoff
+  research/             the empty repo research tasks start from
   verify/               a home for each check while it runs
+  projects/<id>/        a project's branch (team.git) and its set-up copies (warm/)
+  programs/             the copy of node Command Code runs on
   boss/mcp.json         the MCP config the boss starts with
   runs/                 event streams from agentNet run
 ```

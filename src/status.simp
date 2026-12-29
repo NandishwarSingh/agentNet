@@ -19,6 +19,7 @@ import "settings.simp";
 import "service.simp";
 import "procs.simp";
 import "boss.simp";
+import "brain.simp";
 
 // How long `ms` is: 45s, 2m 05s, 3h 07m, 2d 4h.
 fn dur_text(ms: int) -> str {
@@ -80,10 +81,11 @@ fn excerpt(s: str, max: int) -> str {
     return substr(t, 0, cut) + "...";
 }
 
-// The check's verdict in one word (passed, failed, skipped). A done task
-// with no verdict yet is being checked while the service runs, and waits
-// for the next start otherwise.
+// The check's verdict in one word (passed, failed, skipped, or unsure for
+// "couldn't check"). A done task with no verdict yet is being checked while
+// the service runs, and waits for the next start otherwise.
 fn verdict_word(state: str, verify: str, service_up: bool) -> str {
+    if (str_starts_with(verify, "couldn't check")) { return "unsure"; }
     if (verify != "") {
         let mut end = 0;
         while (end < len(verify) && end < 12 && verify[end] != ':' && verify[end] > 32) { end = end + 1; }
@@ -133,6 +135,7 @@ struct WorkerLine {
     name: str,
     state: str,
     paused_until: int,
+    held: bool,
     model: str,
     effort: str,
     kind: str,
@@ -140,14 +143,14 @@ struct WorkerLine {
 
 fn status_workers(db: Db) -> (list WorkerLine, error) {
     let mut out = list WorkerLine;
-    let (st, pe) = db_prepare(db, "SELECT name, state, paused_until, model, effort, kind FROM workers ORDER BY name");
+    let (st, pe) = db_prepare(db, "SELECT name, state, paused_until, model, effort, kind, held FROM workers ORDER BY name");
     if (pe != ok) { return out, pe; }
     while (true) {
         let (rc, se) = step(st);
         if (se != ok) { let _f = finalize(st); return out, se; }
         if (rc != sqlite_step_row()) { break; }
         push(out, WorkerLine { name: column_text(st, 0), state: column_text(st, 1), paused_until: column_int(st, 2),
-            model: column_text(st, 3), effort: column_text(st, 4), kind: column_text(st, 5) });
+            model: column_text(st, 3), effort: column_text(st, 4), kind: column_text(st, 5), held: column_int(st, 6) != 0 });
     }
     let _f = finalize(st);
     return out, ok;
@@ -199,6 +202,33 @@ fn running_text(pid: int, started: int, now: int) -> str {
 
 // The whole screen at time `now`, given the service's and the boss's pids
 // (0 when not running). On an error, what was drawn so far and the error.
+// The open projects: how many pieces are over, and what each running worker
+// is changing right now.
+fn status_projects(db: Db, running: list Task) -> str {
+    let ps = projects_by(db, "WHERE state = 'open' ORDER BY id");
+    let mut out = "";
+    for (i in 0..len(ps)) {
+        let id = " AND project_id = " + str(ps[i].id);
+        let (all, _a) = count_rows(db, "SELECT count(*) FROM tasks WHERE state != 'cancelled'" + id);
+        let (over, _o) = count_rows(db, "SELECT count(*) FROM tasks WHERE state = 'done' AND verify LIKE 'passed%'" + id);
+        let (parts, _p) = count_rows(db, "SELECT count(*) FROM landings WHERE state = 'landed'" + id);
+        let (held, _h) = count_rows(db, "SELECT count(*) FROM landings WHERE state = 'held'" + id);
+        out = out + "project " + ps[i].name + ": " + str(over) + " of " + plural(all, "piece", "pieces") + " finished, " + plural(parts, "part", "parts") + " landed";
+        if (held > 0) { out = out + ", " + str(held) + " held for you"; }
+        if (ps[i].warm_error != "") { out = out + ", its setup fails"; }
+        out = out + "\n";
+        for (k in 0..len(running)) {
+            if (running[k].project_id != ps[i].id) { continue; }
+            let files = touched(db, running[k].id, "edit", 4);
+            let mut on = "reading";
+            if (len(files) > 0) { on = "changing " + str_join(files, ", "); }
+            out = out + "  " + running[k].worker + ": " + excerpt(title_of(running[k]), 50) + ", " + excerpt(on, 100) + "\n";
+        }
+    }
+    if (out != "") { out = out + "\n"; }
+    return out;
+}
+
 fn status_text(db: Db, now: int, service: int, boss: int) -> (str, error) {
     let iso = utc_iso(now);
     let mut out = "agentNet status at " + substr(iso, 0, 10) + " " + substr(iso, 11, 19) + " UTC\n\n";
@@ -219,6 +249,7 @@ fn status_text(db: Db, now: int, service: int, boss: int) -> (str, error) {
         let w = ws[i];
         let mut state = w.state;
         if (state == "paused" && w.paused_until > 0) { state = "paused " + until_text(w.paused_until, now); }
+        state = state_text(state, w.held);
         let mut task = "-";
         let mut model = model_text(kind_model(w.kind, w.model, ""), w.effort);
         let mut found = false;
@@ -263,6 +294,8 @@ fn status_text(db: Db, now: int, service: int, boss: int) -> (str, error) {
         out = out + table_text(cells, 4);
     }
     out = out + "\n";
+
+    out = out + status_projects(db, running);
 
     let (nq, ce) = count_rows(db, "SELECT count(*) FROM tasks WHERE state = 'queued'");
     if (ce != ok) { return out, ce; }

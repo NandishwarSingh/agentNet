@@ -124,7 +124,7 @@ echo "bench: $ready ready workers, $ntasks tasks, results in $out"
 dryflag=""; [ $dry = 1 ] && dryflag="--dry-run"
 python3 tools/bench/boss_loop.py --agentnet "$bin" --state "$AGENTNET_HOME" --repo "$repo" \
     --tasks-file tools/bench/tasks.json --count "$ntasks" --out "$out" \
-    --instructions boss/instructions.md --claude "$claude" --model "$model" --effort "$effort" --boss-config "$boss_config" \
+    --claude "$claude" --model "$model" --effort "$effort" --boss-config "$boss_config" \
     --max-turns "$max_turns" --turn-budget "$turn_budget" --budget "$budget" --timeout "$timeout_min" $dryflag
 loop=$?
 [ $loop = 0 ] || { echo "run.sh: the boss loop failed (exit $loop)" >&2; exit $loop; }

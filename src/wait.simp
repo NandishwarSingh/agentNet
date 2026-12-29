@@ -1,0 +1,188 @@
+// agentNet wait: block until tasks need attention, print one line for each,
+// and exit. A Claude Code session runs it as a background command: the
+// session stays free, and is told when the command ends. Each session waits
+// for the tasks it queued, so several can share the workers.
+//
+// A task needs attention when its check has a verdict, or it failed, asks
+// something or was cancelled. The last event about it says which.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/process.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "cli.simp";
+import "tasks.simp";
+import "workers.simp";
+import "events.simp";
+import "procs.simp";
+import "failures.simp";
+import "brain.simp";
+
+// A question a worker asked in the middle of its work that nobody has
+// answered yet.
+fn open_question(db: Db, id: int) -> (str, bool) {
+    let (st, pe) = db_prepare(db, "SELECT detail FROM events WHERE task_id = ?1 AND kind = 'asks' AND id > coalesce((SELECT max(id) FROM events WHERE task_id = ?1 AND kind = 'answered'), 0) ORDER BY id");
+    if (pe != ok) { return "", false; }
+    let _b = bind_int(st, 1, id);
+    let mut qs = list str;
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(qs, column_text(st, 0));
+    }
+    let _f = finalize(st);
+    return str_join(qs, " / "), len(qs) > 0;
+}
+
+// Its part is held until the boss has looked at it (team.simp).
+fn held_part(db: Db, id: int) -> str {
+    let (st, pe) = db_prepare(db, "SELECT id, what, detail FROM landings WHERE task_id = ? AND state = 'held' ORDER BY id LIMIT 1");
+    if (pe != ok) { return ""; }
+    let _b = bind_int(st, 1, id);
+    let (rc, se) = step(st);
+    let mut s = "";
+    if (se == ok && rc == sqlite_step_row()) { s = "landing " + str(column_int(st, 0)) + " (" + column_text(st, 1) + "): " + column_text(st, 2); }
+    let _f = finalize(st);
+    return s;
+}
+
+// The line for a task that needs attention, "" while it's still going.
+fn settled_line(db: Db, id: int) -> (str, error) {
+    let (t, tf, _te) = task_get(db, id);
+    if (tf && t.state == "running") {
+        let (q, asked) = open_question(db, id);
+        if (asked) { return event_line(unix_ms(), "asks", id, t.worker, q), ok; }
+    }
+    let held = held_part(db, id);
+    if (tf && held != "" && t.state != "cancelled") { return event_line(unix_ms(), "held", id, t.worker, held), ok; }
+    let (st, pe) = db_prepare(db, "SELECT at, kind, worker, detail, kind IN (" + boss_kinds() + ") FROM events " +
+        "WHERE task_id = ? AND kind NOT IN ('blocked', 'stalled', 'asks', 'answered', 'landed', 'refused', 'held') ORDER BY id DESC LIMIT 1");
+    if (pe != ok) { return "", pe; }
+    let _b = bind_int(st, 1, id);
+    let (rc, se) = step(st);
+    let mut line = "";
+    if (se == ok && rc == sqlite_step_row()) {
+        let kind = column_text(st, 1);
+        if (kind == "cancelled") { line = printable(utc_iso(column_int(st, 0)) + " task " + str(id) + " was cancelled"); }
+        else if (column_int(st, 4) == 1) { line = event_line(column_int(st, 0), kind, id, column_text(st, 2), column_text(st, 3)); }
+    }
+    let _f = finalize(st);
+    return line, se;
+}
+
+// Is this task queued with no worker that could take it now? Then waiting
+// could last hours, until a limit resets or the owner logs a worker in.
+fn nobody_can_take(db: Db, id: int) -> bool {
+    let (st, pe) = db_prepare(db, "SELECT 1 FROM tasks t WHERE t.id = ? AND t.state = 'queued' AND (NOT EXISTS (" +
+        "SELECT 1 FROM workers w WHERE w.state = 'ready' AND w.held = 0 AND (w.name = t.want_worker OR (t.want_worker = '' AND " +
+        "(w.kind != 'claude' OR NOT EXISTS (SELECT 1 FROM workers WHERE kind != 'claude'))))) " +
+        // or it comes after a task that won't be finished, or its project can't be set up
+        "OR EXISTS (SELECT 1 FROM task_after a JOIN tasks d ON d.id = a.after_id WHERE a.task_id = t.id AND (d.state IN ('failed', 'cancelled') OR (d.state = 'done' AND d.verify != '' AND d.verify NOT LIKE 'passed%'))) " +
+        "OR EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.warm = 0 AND p.warm_error != ''))");
+    if (pe != ok) { return false; }
+    let _b = bind_int(st, 1, id);
+    let (rc, se) = step(st);
+    let _f = finalize(st);
+    return se == ok && rc == sqlite_step_row();
+}
+
+// Why, in words: what each worker is.
+fn workers_away(db: Db) -> str {
+    let (st, pe) = db_prepare(db, "SELECT name, state, held, paused_until FROM workers ORDER BY name");
+    if (pe != ok) { return pe.msg; }
+    let mut out = list str;
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        let state = column_text(st, 1);
+        let mut s = column_text(st, 0) + " is " + str_replace(state_text(state, column_int(st, 2) == 1), "by you", "by the owner");
+        if (state == "paused") { s = s + " until " + utc_iso(column_int(st, 3)); }
+        push(out, s);
+    }
+    let _f = finalize(st);
+    if (len(out) == 0) { return "there are no workers"; }
+    return str_join(out, ", ");
+}
+
+// Why these can't start: a task of theirs that wasn't finished, a project
+// that can't be set up, or what each worker is.
+fn why_stuck(db: Db, ids: list int) -> str {
+    for (i in 0..len(ids)) {
+        let (t, found, _e) = task_get(db, ids[i]);
+        if (!found) { continue; }
+        let (p, pf) = project_get(db, t.project_id);
+        if (pf && p.warm == 0 && p.warm_error != "") { return "project " + p.name + " can't be set up: " + plain_line(p.warm_error, 300); }
+        let after = after_of(db, t.id);
+        for (k in 0..len(after)) {
+            let (d, df, _de) = task_get(db, after[k]);
+            if (df && (d.state == "failed" || d.state == "cancelled" || (d.state == "done" && d.verify != "" && !str_starts_with(d.verify, "passed")))) {
+                return "task " + str(t.id) + " comes after task " + str(d.id) + ", which wasn't finished";
+            }
+        }
+    }
+    return workers_away(db);
+}
+
+fn id_list(ids: list int) -> str {
+    let mut out = list str;
+    for (i in 0..len(ids)) { push(out, str(ids[i])); }
+    return str_join(out, " ");
+}
+
+fn wait_usage() -> str { return "wait <task>... [--all]"; }
+
+// agentNet wait <task>... [--all]
+fn cmd_wait(args: list str) -> int {
+    let mut ids = list int;
+    let mut all = false;
+    for (i in 0..len(args)) {
+        if (args[i] == "--all") { all = true; continue; }
+        let id = int(args[i]);
+        if (id <= 0) { return usage_error(wait_usage() + ": not a task number: " + args[i]); }
+        push(ids, id);
+    }
+    if (len(ids) == 0) { return usage_error(wait_usage()); }
+    let (db, _dir, oe) = open_state();
+    if (oe != ok) { eprint("agentNet wait: " + oe.msg); return 1; }
+    for (i in 0..len(ids)) {
+        let (_t, found, ge) = task_get(db, ids[i]);
+        if (ge != ok || !found) { let _c = db_close(db); eprint("agentNet wait: no task " + str(ids[i])); return 1; }
+    }
+    let mut stuck_since = 0;
+    while (true) {
+        let mut lines = list str;
+        let mut going = list int;
+        let mut stuck = list int;
+        let mut asks = false;
+        for (i in 0..len(ids)) {
+            let (line, le) = settled_line(db, ids[i]);
+            if (le != ok) { let _c = db_close(db); eprint("agentNet wait: " + le.msg); return 1; }
+            if (line == "") {
+                push(going, ids[i]);
+                if (nobody_can_take(db, ids[i])) { push(stuck, ids[i]); }
+                continue;
+            }
+            push(lines, line);
+            if (str_contains(line, " needs an answer: ") || str_contains(line, " asks, and goes on meanwhile: ") || str_contains(line, " waits for you to look at ")) { asks = true; }
+        }
+        // a worker can be away for a moment between two tasks, so nobody
+        // has to be around for a while before that ends the wait
+        if (len(stuck) == 0) { stuck_since = 0; }
+        else if (stuck_since == 0) { stuck_since = now_ms(); }
+        let hopeless = len(stuck) > 0 && len(stuck) == len(going) && now_ms() - stuck_since >= wait_stuck_ms();
+        let down = len(going) > 0 && service_pid(db) == 0;
+        if (len(going) == 0 || asks || hopeless || down || (!all && len(lines) > 0)) {
+            for (i in 0..len(lines)) { let _w = fd_write(1, lines[i] + "\n"); }
+            if (down) { let _w = fd_write(1, "agentNet isn't running, so these wait in the queue: " + id_list(going) + " (agentNet up --no-boss starts it)\n"); }
+            else if (hopeless) { let _w = fd_write(1, "no worker can take these now: " + id_list(going) + " (" + why_stuck(db, going) + ")\n"); }
+            else if (len(going) > 0) { let _w = fd_write(1, "still going: " + id_list(going) + "\n"); }
+            let _c = db_close(db);
+            if ((down || hopeless) && len(lines) == 0) { return 1; }
+            return 0;
+        }
+        sleep_ms(500);
+    }
+    return 0;
+}
+
+fn wait_stuck_ms() -> int { return env_int("AGENTNET_WAIT_STUCK_MS", 10000); }

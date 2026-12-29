@@ -34,17 +34,38 @@ fn job_start(home: str, port_lo: int, name: str, extra_read: list str, cmd: list
 }
 
 fn job_start_env(home: str, port_lo: int, extra_read: list str, vars: list str, cmd: list str, limit_ms: int) -> (Job, error) {
+    let (j, e) = job_start_with(home, port_lo, extra_read, list str, vars, cmd, limit_ms);
+    return j, e;
+}
+
+fn job_start_with(home: str, port_lo: int, extra_read: list str, extra_write: list str, vars: list str, cmd: list str, limit_ms: int) -> (Job, error) {
+    let (sargs, ae) = box_args_with(home, port_lo, extra_read, extra_write, cmd);
+    if (ae != ok) { return job_none(), ae; }
+    let (j, e) = job_spawn(sargs, "/", vars, limit_ms);
+    return j, e;
+}
+
+// The agent program itself, with no shell in between: only sandbox-exec may
+// start it (guard.simp).
+fn job_start_program(home: str, port_lo: int, extra_read: list str, vars: list str, cmd: list str, limit_ms: int) -> (Job, error) {
+    let (sargs0, ae) = box_start(home, port_lo, extra_read, list str);
+    if (ae != ok) { return job_none(), ae; }
+    let mut sargs = sargs0;
+    for (i in 0..len(cmd)) { push(sargs, cmd[i]); }
+    let (j, e) = job_spawn(sargs, home, vars, limit_ms);
+    return j, e;
+}
+
+fn job_spawn(sargs: list str, folder: str, vars: list str, limit_ms: int) -> (Job, error) {
     let mut j = job_none();
-    let (sargs, ae) = box_args_reading(home, port_lo, extra_read, cmd);
-    if (ae != ok) { return j, ae; }
     let mut o = proc_opts();
     o.stderr_pipe = true;
     o.new_group = true;
-    // start from /: the sandbox can't read where we are, and the home is
-    // the worker's to rearrange
-    let cde = change_dir("/");
-    if (cde != ok) { return j, cde; }
+    // never where we are: the sandbox can't read that
+    let cde = change_dir(folder);
+    if (cde != ok) { let _cd = change_dir("/"); return j, cde; }
     let (p, se) = proc_spawn_with(sandbox_exec_path(), sargs, vars, o);
+    let _back = change_dir("/");
     if (se != ok) { return j, se; }
     let _a = fd_close(p.stdin);
     let _b = fd_close(p.cdp_in);

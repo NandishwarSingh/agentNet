@@ -9,6 +9,7 @@
 import "../.toolchain/simple/lib/fs.simp";
 import "../.toolchain/simple/lib/bytes.simp";
 import "../build/gen/profiles.simp";
+import "guard.simp";
 
 fn port_block_size() -> int { return 20; }
 fn first_test_port() -> int { return 47800; }
@@ -77,6 +78,14 @@ fn box_policy(home: str, port_lo: int) -> (str, error) {
 // box_policy plus read-only access to `extra_read` folders (real paths),
 // for one command such as cloning a repo into the worker's home.
 fn box_policy_reading(home: str, port_lo: int, extra_read: list str) -> (str, error) {
+    let (p, e) = box_policy_with(home, port_lo, extra_read, list str);
+    return p, e;
+}
+
+// box_policy_reading plus folders to write in. Only what's inside them: the
+// folder itself can't be moved away, deleted or swapped for a link, so
+// agentNet can rely on it being where it was made.
+fn box_policy_with(home: str, port_lo: int, extra_read: list str, extra_write: list str) -> (str, error) {
     if (!policy_safe_path(home)) {
         return "", fail("sandbox home path can't be used in a policy: " + home);
     }
@@ -96,6 +105,11 @@ fn box_policy_reading(home: str, port_lo: int, extra_read: list str) -> (str, er
             j = j + 1;
         }
     }
+    for (k in 0..len(extra_write)) {
+        if (!policy_safe_path(extra_write[k])) { return "", fail("path can't be used in a policy: " + extra_write[k]); }
+        reads = reads + "\n; Writable for this command, but for the folder itself.\n" +
+            "(allow file-write* (require-all (subpath \"" + extra_write[k] + "\") (require-not (literal \"" + extra_write[k] + "\"))))\n";
+    }
     let mut lookups = "\n; The folders above this worker's home, by name only.\n";
     let mut i = 1;
     while (i < len(home)) {
@@ -109,7 +123,7 @@ fn box_policy_reading(home: str, port_lo: int, extra_read: list str) -> (str, er
         let at = "ip \"localhost:" + str(p) + "\"))\n";
         ports = ports + "(allow network-outbound (remote " + at + "(allow network-bind network-inbound (local " + at;
     }
-    return profile_worker() + lookups + reads + profile_network() + ports, ok;
+    return profile_worker() + lookups + reads + profile_network() + ports + guard_policy(home), ok;
 }
 
 // The start of every shell script that runs git for agentNet in a sandbox.
@@ -152,13 +166,28 @@ fn box_args(home: str, port_lo: int, cmd: list str) -> (list str, error) {
 
 // box_args with read-only access to `extra_read` folders.
 fn box_args_reading(home: str, port_lo: int, extra_read: list str, cmd: list str) -> (list str, error) {
+    let (a, e) = box_args_with(home, port_lo, extra_read, list str, cmd);
+    return a, e;
+}
+
+// sandbox-exec's arguments up to the command. The agent program is started
+// this way, by sandbox-exec itself (guard.simp), in the folder the caller
+// is in.
+fn box_start(home: str, port_lo: int, extra_read: list str, extra_write: list str) -> (list str, error) {
     let mut a = list str;
-    let (policy, pe) = box_policy_reading(home, port_lo, extra_read);
+    let (policy, pe) = box_policy_with(home, port_lo, extra_read, extra_write);
     if (pe != ok) { return a, pe; }
     push(a, "-p");
     push(a, policy);
     push(a, "-D");
     push(a, "BOX=" + home);
+    return a, ok;
+}
+
+fn box_args_with(home: str, port_lo: int, extra_read: list str, extra_write: list str, cmd: list str) -> (list str, error) {
+    let (a0, pe) = box_start(home, port_lo, extra_read, extra_write);
+    let mut a = a0;
+    if (pe != ok) { return a, pe; }
     push(a, "/bin/sh");
     push(a, "-c");
     push(a, "cd \"$HOME\" && exec \"$@\"");

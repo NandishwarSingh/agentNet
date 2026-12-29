@@ -1,5 +1,5 @@
 // The boss: a Claude Code session outside any sandbox, with agentNet's MCP
-// server and the boss's instructions (boss/instructions.md) already set.
+// server, which brings the instructions (boss/instructions.md) with it.
 // agentNet up starts the service, then becomes the boss in this terminal
 // (proc_exec keeps the pid, which the boss table records); agentNet down
 // ends both.
@@ -11,7 +11,6 @@ import "../.toolchain/simple/lib/strings.simp";
 import "../.toolchain/simple/lib/fs.simp";
 import "../.toolchain/simple/lib/bytes.simp";
 import "../.toolchain/simple/lib/time.simp";
-import "../build/gen/profiles.simp";
 import "cli.simp";
 import "workers.simp";
 import "service.simp";
@@ -99,8 +98,6 @@ fn cmd_up(args: list str) -> int {
     let mut a = list str;
     push(a, "--mcp-config");
     push(a, cfg);
-    push(a, "--append-system-prompt");
-    push(a, boss_instructions());
     push(a, "--allowedTools");
     push(a, "mcp__agentNet");
     let xe = proc_exec(claude, a, env_list());

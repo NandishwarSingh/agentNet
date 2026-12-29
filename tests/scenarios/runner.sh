@@ -8,6 +8,7 @@ if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP scenario/runner (needs macOS)"
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
 fail=0
 "$bin" add w1 --no-login --model fake/model-1 --effort low > /dev/null || { echo "FAIL runner: add"; exit 1; }

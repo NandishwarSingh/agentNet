@@ -5,6 +5,8 @@
 import "../.toolchain/simple/lib/sqlite.simp";
 import "../.toolchain/simple/lib/process.simp";
 import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/fs.simp";
+import "../.toolchain/simple/lib/bytes.simp";
 import "db.simp";
 
 fn ps_field(pid: int, field: str) -> str {
@@ -46,4 +48,25 @@ fn service_pid(db: Db) -> int {
     // "" is a service from before start times were kept
     if (started != "" && proc_start(pid) != started) { return 0; }
     return pid;
+}
+
+// The path this program was started from, for starting it again.
+fn self_path() -> str {
+    let a0 = arg(0);
+    if (str_contains(a0, "/")) {
+        let (rp, re) = real_path(a0);
+        if (re == ok) { return rp; }
+        return a0;
+    }
+    let (path, _hp) = env("PATH");
+    let (dirs, _se) = str_split(path, ":");
+    for (i in 0..len(dirs)) {
+        let c = dirs[i] + "/" + a0;
+        if (len(dirs[i]) > 0 && path_exists(c)) {
+            let (rp, re) = real_path(c);
+            if (re == ok) { return rp; }
+            return c;
+        }
+    }
+    return a0;
 }

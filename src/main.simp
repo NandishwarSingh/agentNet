@@ -12,6 +12,13 @@ import "fleet.simp";
 import "stats.simp";
 import "status.simp";
 import "logs.simp";
+import "wait.simp";
+import "connect.simp";
+import "facts.simp";
+import "hook.simp";
+import "team.simp";
+import "pieces.simp";
+import "project_cmds.simp";
 
 fn main() -> int {
     if (argc() < 2) {
@@ -27,6 +34,19 @@ fn main() -> int {
         print("agentNet " + version());
         return 0;
     }
+    if (cmd == "connect") { return cmd_connect(args); }
+    if (cmd == "disconnect") { return cmd_disconnect(args); }
+    if (cmd == "check-facts") { return cmd_check_facts(args); }
+    if (cmd == "wait") { return cmd_wait(args); }
+    // a worker's side of a task (hook.simp)
+    if (cmd == "hook") { return cmd_hook(args); }
+    if (cmd == "land") { return cmd_land(args); }
+    if (cmd == "ask") { return cmd_ask(args); }
+    if (cmd == "learned") { return cmd_learned(args); }
+    if (cmd == "team") { return cmd_team(args); }
+    if (cmd == "hand-over") { return cmd_hand_over(args); }
+    if (cmd == "copy-tree") { return cmd_copy_tree(args); }
+    if (cmd == "set-hooks") { return cmd_set_hooks(args); }
     if (cmd == "up") { return cmd_up(args); }
     if (cmd == "down") { return cmd_down(args); }
     if (cmd == "serve") { return cmd_serve(args); }
@@ -38,9 +58,13 @@ fn main() -> int {
     if (cmd == "run") { return cmd_run(args); }
     if (cmd == "task") { return cmd_task(args); }
     if (cmd == "tasks") { return cmd_tasks(args); }
+    if (cmd == "project" || cmd == "projects") { return cmd_project(args); }
+    if (cmd == "landing") { return cmd_landing(args); }
     if (cmd == "cancel") { return cmd_cancel(args); }
     if (cmd == "answer") { return cmd_answer(args); }
     if (cmd == "rm") { return cmd_rm(args); }
+    if (cmd == "pause") { return cmd_hold(args, true); }
+    if (cmd == "resume") { return cmd_hold(args, false); }
     if (cmd == "ls") { return cmd_ls(args); }
     if (cmd == "status") { return cmd_status(args); }
     if (cmd == "logs") { return cmd_logs(args); }

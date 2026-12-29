@@ -1,0 +1,21 @@
+the example: high
+nearest without a tie: medium
+rule 1: no keyword: 
+rule 1: no list phrase: 
+rule 1: any case: high
+rule 1: supported values: high
+rule 2: full stop ends the list: low
+rule 2: line break ends the list: low
+rule 2: unknown items ignored: low
+rule 2: spaces: high
+rule 2: quotes and or: high
+rule 3: nearer low: low
+rule 4: wanted not in the order: 
+rule 4: wanted empty: 
+rule 5: only wanted listed: 
+rule 5: never wanted: max
+empty message: ''
+one item: low
+upper case: high
+names efforts, not unknown: ''
+100,000 chars after the list: high

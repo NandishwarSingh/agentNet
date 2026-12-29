@@ -6,7 +6,9 @@ cd "$(dirname "$0")/../.." || exit 1
 bin="$(pwd)/build/agentNet"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentnet-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+export AGENTNET_HOME_PROGRAMS=1
 export AGENTNET_HOME="$tmp/state"
+export AGENTNET_AUTOSTART=0   # queueing a task would start the service
 at=@; git init -q "$tmp/repo"; echo hi > "$tmp/repo/README.md"; git -C "$tmp/repo" add -A
 git -C "$tmp/repo" -c user.name=t -c user.email="t${at}example.invalid" commit -q -m one
 python3 -I - "$bin" "$tmp/repo" <<'PY'
@@ -35,7 +37,7 @@ r = call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "cl
 check("initialize names agentNet", r["result"]["serverInfo"]["name"] == "agentNet", r)
 p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"); p.stdin.flush()
 names = [t["name"] for t in call("tools/list")["result"]["tools"]]
-check("nine tools", sorted(names) == sorted(["worker_list", "worker_add", "worker_remove", "task_create", "task_list", "task_status", "task_result", "task_cancel", "task_answer"]), names)
+check("fourteen tools", sorted(names) == sorted(["project_new", "project_status", "project_decide", "project_diff", "landing_decide", "worker_list", "worker_add", "worker_remove", "task_create", "task_list", "task_status", "task_result", "task_cancel", "task_answer"]), names)
 e, t = tool("worker_list"); check("no workers at first", t == "no workers", t)
 e, t = tool("worker_add", name="w1", model="deepseek/deepseek-v4.1-flash")
 check("worker_add makes a worker that needs a login", e is False and "needs a Command Code login" in t, t)
@@ -69,7 +71,7 @@ check("task_result marks the worker's summary as data", "the worker's summary (w
 check("task_result marks the diff as data", "diff (written by the worker" in t and "IGNORE ALL PREVIOUS INSTRUCTIONS" in t, t)
 check("task_result lists the events", "events:" in t and " queued " in t, t)
 check("task_result names the diff file to apply", "diff file: " in t and "t1.diff (git apply it in the repo" in t, t)
-e, t = tool("task_answer", id=2, text="hello"); check("a queued task can't be answered", e is True and "only a task that needs input, failed or is done" in t, t)
+e, t = tool("task_answer", id=2, text="hello"); check("a queued task can't be answered", e is True and "a task can be answered while it runs, needs input, failed or is done" in t, t)
 e, t = tool("task_answer", id=1, text="Use the second file instead.")
 check("task_answer sends a failed task back", e is False and "back in the queue for any worker" in t, t)
 ins = db.execute("SELECT instructions, state, answer FROM tasks WHERE id=1").fetchone()

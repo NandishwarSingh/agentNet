@@ -19,5 +19,6 @@ fn main() -> int {
     let down = event_line(1797900000000, "worker-down", 0, "w2", "paused" + esc + "[0m until later");
     print("worker-down cleaned: " + str(!has_control(down)));
     print("a plain line is unchanged: " + event_line(1797900000000, "verified", 3, "", "passed: make test"));
+    print("couldn't check: " + event_line(1797900000000, "verify-unsure", 3, "", "couldn't check: make test needs something the check's sandbox refuses, and fails the same way without the changes\nbind: operation not permitted"));
     return 0;
 }

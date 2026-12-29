@@ -1,30 +1,36 @@
 # agentNet
 
-agentNet runs a small team of coding agents on one Mac. You talk to one Claude
-Code session. It writes code itself, usually the hard parts, and hands the
-smaller pieces to workers, each in its own macOS sandbox, which run Command
-Code or Claude Code, then reviews and merges what they send back.
+agentNet gives your Claude Code sessions a small team of agents on one Mac.
+You talk to Claude Code as usual. It does the hard parts itself and hands
+pieces to workers, each in its own macOS sandbox, which run Command Code or
+Claude Code, then reviews and merges what they send back. After
+`agentNet connect`, any session can do that, in any folder.
 
-That session is called the boss here, though it's more of a coworker who runs
-as you, outside the sandboxes, and speaks for the rest. It reaches agentNet
-through MCP tools, and the workers' programs run headless, so nothing types into
-terminals or reads screens. Every task gets a fresh clone of the repo at a fixed commit, the worker's changes come back as a
-diff, and agentNet runs the task's test command on that diff in a separate
-sandbox before the boss looks at it. The boss hears about a task only when its
-check passed or failed, it failed outright, its worker has a question, or a
-worker went down, so it never checks in on a timer. agentNet is written in
+A session that hands out work is called the boss here, though it's more of a
+coworker who runs as you, outside the sandboxes, and speaks for the rest. It
+reaches agentNet through MCP tools, and the workers' programs run headless, so
+nothing types into terminals or reads screens. Every task gets a fresh clone of
+the repo at a fixed commit, the worker's changes come back as a diff, and
+agentNet runs the task's test command on that diff in a separate sandbox before
+the boss looks at it. A task can also be a question to answer from the web:
+then agentNet opens each page the worker names and looks for the words it
+quoted. When the pieces touch each other, the workers share a branch instead,
+and each is shown the others' changes while it works
+([projects](#build-something-together)). The boss hears about a task only when its check has a verdict, it
+failed outright or its worker has a question, so it never checks in on a timer.
+agentNet is written in
 [Simple](https://github.com/NandishwarSingh/simple-lang), a small compiled
 language; the build fetches its compiler at a pinned commit.
 
 ```mermaid
 flowchart LR
-    boss["Boss (Claude Code)"] -->|MCP tools| db[("agentNet state in SQLite")]
+    boss["Your Claude Code session"] -->|MCP tools| db[("agentNet state in SQLite")]
     db --> svc["agentNet service"]
     svc --> w1["Worker w1 in its sandbox"]
     svc --> w2["Worker w2 in its sandbox"]
     svc -->|diff and test command| ver["Verifier in its own sandbox"]
     svc -->|results and verdicts| db
-    db -->|agentNet events| boss
+    db -->|agentNet wait| boss
 ```
 
 ## Requirements
@@ -153,57 +159,107 @@ can run at once instead of waiting for the one worker that has the right model.
 belong to an account, not a model: a worker that has used up its plan stays
 paused whatever the route says.
 
-## Start it
-
-Start it from the repository you want to work on, since the boss works in
-the folder it starts in:
+## Connect Claude Code
 
 ```sh
-cd ~/code/myproject
-agentNet up
+agentNet connect
 ```
 
-`up` starts the background service, then opens Claude Code in this terminal
-as the boss, with agentNet's MCP tools and the boss's instructions
-([boss/instructions.md](boss/instructions.md)) already set. Running `up` again
-is safe: it says what's already running and starts only what isn't. Quitting
-Claude Code leaves the service running.
+This adds agentNet's MCP server to your Claude Code user settings (with
+`claude mcp add`), so every new session has its tools and knows how to use
+them. Nothing else about the session changes, and it uses the team only when
+you ask for it or the work splits into pieces that can go on at the same time.
+Several sessions can share the workers: each waits for its own tasks.
+
+The service, which runs the queue, starts by itself when a session queues a
+task. `agentNet down` stops it and every run; running tasks go back in the
+queue with their partial work and carry on the next time it starts. It logs what
+it does to `~/.agentnet/service.log`. `agentNet disconnect` takes the tools
+out of Claude Code again.
+
+If you'd rather keep the tools out of your other sessions, skip `connect` and
+start one that has them, in the folder you want to work in:
 
 ```sh
+agentNet up             # start the service, then Claude Code here with the tools
 agentNet up --no-boss   # only the service; queue tasks by hand
-agentNet down           # stop the boss, the service and every run
 ```
 
-`down` stops running tasks and puts them back in the queue with their partial
-work, and the next `up` carries on with them. The service logs what it does to
-`~/.agentnet/service.log`.
+Running `up` again is safe: it says what's already running and starts only what
+isn't.
 
 ## Your first task
 
-### With the boss
+### From a session
 
-Tell the boss what you want and how to check it, in plain words:
+Tell Claude Code what you want and how to check it, in plain words:
 
 ```text
-Make ./build.sh --clean delete the build folder before building. Check it with sh tests/run.sh.
+Have a worker make ./build.sh --clean delete the build folder before building. Check it with sh tests/run.sh.
 ```
 
-It does the work itself or splits it: the complex part for itself, the
-well-defined pieces for workers, at the same time. Its instructions have it
-start a Monitor on `agentNet events`, queue each piece with `task_create`, and wait for the event line instead of polling. When
-"task 1 passed its check" arrives, it reads the diff, the test output and the
-worker's summary with `task_result`, applies the diff with `git apply` and
-commits it the way the repo does. When a check fails, it sends the task back
-with specific feedback through `task_answer`. When a worker asks something
-that's yours to decide, it asks you. agentNet pre-approves only its
-own tools, so anything else, like that `git apply`, goes through your usual
-Claude Code permission settings. The boss's tools are `worker_list`,
-`worker_add`, `worker_remove`, `task_create`, `task_list`, `task_status`,
-`task_result`, `task_cancel` and `task_answer`.
+It queues the piece with `task_create`, runs `agentNet wait 1` in the
+background and goes on with its own part. When the wait ends with "task 1
+passed its check", Claude Code picks that up by itself. It reads the diff, the
+test output and the worker's summary with `task_result`, applies the diff with
+`git apply` and commits it the way the repo does. When a check fails, it sends
+the task back with specific feedback through `task_answer`. When a worker asks
+something that's yours to decide, it asks you. These steps are in
+[boss/instructions.md](boss/instructions.md), which the MCP server hands to
+each session.
+
+The tools are `worker_list`, `worker_add`, `worker_remove`, `task_create`,
+`task_list`, `task_status`, `task_result`, `task_cancel` and `task_answer`, and
+for projects `project_new`, `project_status`, `project_decide`, `project_diff`
+and `landing_decide`.
+They go through your usual Claude Code permission settings. A session started
+with `agentNet up` has them approved already, and nothing else.
+
+### Ask a question
+
+```text
+Ask a worker which online courses for the AWS welding inspector exam cost under $500.
+```
+
+That's a research task: `research: true` in `task_create`, or by hand:
+
+```sh
+agentNet task "Which online courses for the AWS welding inspector exam cost under $500?" --research
+```
+
+The worker answers with facts, each a claim, a url and the words on that page
+that say it, and a list of what it couldn't find. The check then opens every
+page and looks for the quote, comparing only letters and whole numbers. A quote that
+isn't there fails the task, and a number in a claim that isn't in its quote is
+pointed out. It can't tell whether a page is right or a claim follows from its
+quote, so the session still has to judge that. Pages that only open with a login,
+or refuse anything but a browser, are listed as not opened.
+
+### Build something together
+
+```text
+Have the team build the currency support: conversion, the cart and the receipt page. Check with pnpm test.
+```
+
+Claude Code starts a project, settles what the pieces have to agree on, and
+queues them. Each worker has its own copy of one shared branch. Finished parts
+are merged and tested one at a time, then they reach everybody's copy at once.
+A worker that read `helper.py` before somebody changed it is stopped at its next
+write and shown the change:
+
+```text
+The team's code changed under you, and your copy now has it merged in:
+- w2, piece 12 (Currencies): format_price takes the currency now, so shops can sell in more than one
+It touches files you've read or changed: helper.py
+```
+
+Your repository isn't touched until the session applies the result.
+[docs/projects.md](docs/projects.md) has the rest: how to start one by hand,
+what a worker is told and when, and when one worker is the better choice.
 
 ### By hand
 
-The same steps work from any terminal while the service runs.
+The same steps work from any terminal while the service runs (`agentNet up --no-boss`).
 
 1. Queue the task. `--repo` is a git repository on this Mac, and `--test` is
    a command run at its root. The worker starts from HEAD unless you give
@@ -225,6 +281,7 @@ The same steps work from any terminal while the service runs.
    ```
 
    A failed check reads `task 1 failed its check: sh tests/run.sh exited 1`.
+   `agentNet wait 1` prints the same line and exits, for a script say.
    `agentNet events --since 0 --once` prints every line so far and exits.
 
 3. `agentNet tasks` lists every task with its state and worker, and
@@ -248,6 +305,8 @@ The same steps work from any terminal while the service runs.
    ```sh
    git apply ~/.agentnet/tasks/1/changes.diff
    ```
+
+   `agentNet answer` also reaches a task that's still running, at its next step.
 
    Or answer with feedback. If the worker that did it is still there, it
    continues the same conversation in the workspace it left;
@@ -296,8 +355,12 @@ worker's own words, so a task about rate limits can't pause its worker.
   broken worker doesn't fail the whole queue.
 - A worker that only thinks for 5 minutes sends the boss an `is stalled` line,
   and at 8 its run is started again, once, with what it has written so far.
-- A run that hits the 30-minute limit is continued once from its changes.
+- A run that hits the 30-minute limit is continued once from its changes. In a
+  project there's no such limit while files keep changing.
+- An effort the model doesn't take is changed to the nearest one it does.
 - Anything else fails the task with its reason, like the 100-turn cap.
+- `agentNet pause w1` gives a worker no new tasks. It finishes the one it has,
+  and tasks pinned to it wait until `agentNet resume w1`.
 - `agentNet rm w1` on a busy worker stops its run and requeues the task with
   its changes and last message, for the next worker to finish. The sandbox
   stays unless you add `--purge`.
@@ -312,6 +375,9 @@ with an empty environment, so no tokens or keys from your shell. Command Code
 runs with `--yolo` and Claude Code with `--dangerously-skip-permissions` in
 there: the sandbox is the limit, not prompts.
 
+A worker's login is readable by its agent program only, not by the code that
+runs in its sandbox.
+
 The check doesn't trust the worker: the diff goes onto a fresh clone and the
 test runs in a separate verifier sandbox with no logins. Whatever a worker or
 its code wrote reaches the boss fenced and labelled as data, and the boss is
@@ -325,12 +391,15 @@ the tests behind each claim, in [docs/security.md](docs/security.md).
 ## Commands
 
 ```text
+connect               give your Claude Code sessions agentNet's tools; disconnect undoes it
 up [--no-boss]        start the service, then the boss (Claude Code) here
 down                  stop the service, the boss and every worker
 add <name> [--kind command-code|claude] [--adopt <sandbox>] [--model <m>] [--effort <e>] [--no-login]
                       add a worker (and log it in), or adopt a sandbox
 login <name>          log a worker in, for the first time or again
 rm <name> [--purge]   remove a worker (its sandbox stays unless --purge)
+pause <name>          give a worker no new tasks; it finishes the one it has
+resume <name>         give a paused worker tasks again
 ls                    workers, their state, test ports, model and sandbox
 run <name> "<prompt>" [--max-turns N] [--timeout S]
                       run one prompt on a worker now and show the result
@@ -338,9 +407,20 @@ exec <name> [--] <command> [args...]
                       run a command in a worker's sandbox
 task "<instructions>" --repo <path> [--base <rev>] [--test "<cmd>"] [--route <name>] [--worker <name>] [--model <m>] [--effort <e>]
                       queue a task
+task "<question>" --research [--worker <name>] ...
+                      queue a question to answer from the web; every quote is checked against its page
+project new <name> --repo <path> [--test "<cmd>"] [--setup "<cmd>"] "<goal>"
+                      start a project that several workers build together
+project [<name> [diff|decide|learned|set|close] ...]
+                      the projects, one of them, what it made, or settle something for its workers
+task "<instructions>" --project <name> [--title "<title>"] [--after <task>,<task>] ...
+                      queue a piece of a project
+landing <id> let-in|turn-down "<why>"
+                      decide about a part that's held for you
+wait <task>... [--all]  return when one needs you, or with --all when every one is over
 tasks [--state <state>]  the tasks and where each stands
 cancel <task>         cancel a task
-answer <task> "<text>"  answer a task, or send it back with feedback
+answer <task> "<text>"  answer a task, tell a running one something, or send it back with feedback
 verify <task>         check a done task's work again
 status [--watch]      workers, tasks and the queue; --watch redraws it every second
 logs <task>           a task's output so far

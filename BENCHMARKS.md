@@ -204,7 +204,7 @@ Each boss turn runs:
 ```text
 claude -p --output-format stream-json --verbose
   --mcp-config <agentNet mcp on this state>
-  --append-system-prompt <boss/instructions.md and a short note>
+  --append-system-prompt <a short note>
   --permission-mode dontAsk
   --allowedTools mcp__agentNet,Bash(git apply *),Bash(git add *),Bash(git commit *),
                  Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *)
@@ -214,9 +214,10 @@ claude -p --output-format stream-json --verbose
 and with the default `--boss-config isolated`, also `--strict-mcp-config
 --setting-sources project`. In dontAsk mode anything outside the allowed list
 is refused instead of prompted, and the boss never runs worker code: agentNet's
-verifier already ran the tests in its own sandbox. The note after
-boss/instructions.md says that event lines come as messages (so no Monitor
-and no polling), where the repo is, that each diff is saved as
+verifier already ran the tests in its own sandbox. agentNet's MCP server gives
+the boss its instructions (until 2026-12-29 they were in the system prompt, in
+the longer version of that time). The note says that event lines come as
+messages (so no `agentNet wait` and no polling), where the repo is, that each diff is saved as
 `<state>/tasks/<id>/changes.diff`, which git commands it has, and that nobody
 is around to answer questions.
 

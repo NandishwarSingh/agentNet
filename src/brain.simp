@@ -1,0 +1,357 @@
+// A project: several tasks on one repo that share what a team knows.
+//
+//   the plan    its tasks, each with a title, and which comes after which
+//   decisions   what was settled and why; a new one replaces an old one
+//   lessons     what surprised somebody and would surprise the next one
+//   landings    the parts that went onto the team branch, and those that
+//               were turned down
+//   touches     which files each task has read and changed (the live map),
+//               kept by the hooks in hook.simp, not by asking anyone
+//
+// Nobody is handed all of it. A worker starts with brief_text, a page made
+// for its piece, and hears about a change when it concerns a file it read.
+// Decisions and the plan are written by the boss only: one owner for each
+// question keeps two workers from settling it in two ways.
+
+import "../.toolchain/simple/lib/sqlite.simp";
+import "../.toolchain/simple/lib/strings.simp";
+import "../.toolchain/simple/lib/time.simp";
+import "tasks.simp";
+
+struct Project {
+    id: int,
+    name: str,
+    repo: str,        // the owner's repo, which agentNet only reads
+    base: str,        // the commit the project started from
+    tip: str,         // the newest commit on the team branch
+    goal: str,
+    test_cmd: str,    // must pass for every landing
+    setup_cmd: str,   // makes a copy ready to work in: packages, a build
+    copy_cmd: str,    // run in every new copy of that, quick
+    warm: int,        // the number of the warm copy to clone, 0 for none yet
+    warm_tip: str,
+    warm_at: int,
+    warm_error: str,  // why the last setup failed
+    state: str,       // open or closed
+}
+
+fn project_none() -> Project {
+    return Project { id: 0, name: "", repo: "", base: "", tip: "", goal: "", test_cmd: "", setup_cmd: "", copy_cmd: "",
+        warm: 0, warm_tip: "", warm_at: 0, warm_error: "", state: "" };
+}
+
+fn project_cols() -> str {
+    return "id, name, repo, base, tip, goal, test_cmd, setup_cmd, copy_cmd, warm, warm_tip, warm_at, warm_error, state";
+}
+
+fn project_row(st: Stmt) -> Project {
+    return Project { id: column_int(st, 0), name: column_text(st, 1), repo: column_text(st, 2), base: column_text(st, 3), tip: column_text(st, 4),
+        goal: column_text(st, 5), test_cmd: column_text(st, 6), setup_cmd: column_text(st, 7), copy_cmd: column_text(st, 8),
+        warm: column_int(st, 9), warm_tip: column_text(st, 10), warm_at: column_int(st, 11), warm_error: column_text(st, 12), state: column_text(st, 13) };
+}
+
+fn projects_by(db: Db, tail: str) -> list Project {
+    let mut out = list Project;
+    let (st, pe) = db_prepare(db, "SELECT " + project_cols() + " FROM projects " + tail);
+    if (pe != ok) { return out; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, project_row(st));
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn project_get(db: Db, id: int) -> (Project, bool) {
+    if (id <= 0) { return project_none(), false; }
+    let ps = projects_by(db, "WHERE id = " + str(id));
+    if (len(ps) == 0) { return project_none(), false; }
+    return ps[0], true;
+}
+
+fn project_named(db: Db, name: str) -> (Project, bool) {
+    let ps = projects_by(db, "ORDER BY id");
+    for (i in 0..len(ps)) { if (ps[i].name == name) { return ps[i], true; } }
+    return project_none(), false;
+}
+
+// Run one statement with text values bound in order.
+fn db_run(db: Db, sql: str, values: list str) -> error {
+    let (st, pe) = db_prepare(db, sql);
+    if (pe != ok) { return pe; }
+    for (i in 0..len(values)) { let _b = bind_text(st, i + 1, values[i]); }
+    let (_rc, se) = step(st);
+    let _f = finalize(st);
+    return se;
+}
+
+fn project_insert(db: Db, p: Project) -> (int, error) {
+    let mut v = list str;
+    push(v, p.name); push(v, p.repo); push(v, p.base); push(v, p.tip); push(v, p.goal); push(v, p.test_cmd); push(v, p.setup_cmd); push(v, p.copy_cmd);
+    let e = db_run(db, "INSERT INTO projects (name, repo, base, tip, goal, test_cmd, setup_cmd, copy_cmd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, " + str(unix_ms()) + ")", v);
+    if (e != ok) { return 0, e; }
+    return db_last_insert_rowid(db), ok;
+}
+
+// Text for one line of a page or a note: no line breaks or other control
+// characters, and at most `max` bytes, never cutting a character in half.
+fn plain_line(s: str, max: int) -> str {
+    let mut parts = list str;
+    let mut start = 0;
+    for (i in 0..len(s)) {
+        if (s[i] < 32 || s[i] == 127) {
+            push(parts, substr(s, start, i));
+            start = i + 1;
+        }
+    }
+    push(parts, substr(s, start, len(s)));
+    let mut kept = list str;
+    for (i in 0..len(parts)) { if (str_trim(parts[i]) != "") { push(kept, str_trim(parts[i])); } }
+    let t = str_join(kept, " ");
+    if (len(t) <= max) { return t; }
+    let mut cut = max - 3;
+    while (cut > 0 && (t[cut] & 192) == 128) { cut = cut - 1; }
+    return substr(t, 0, cut) + "...";
+}
+
+struct Decision { id: int, topic: str, text: str, why: str }
+
+// The decisions that hold now, oldest first.
+fn decisions_now(db: Db, project_id: int) -> list Decision {
+    let mut out = list Decision;
+    let (st, pe) = db_prepare(db, "SELECT id, topic, text, why FROM decisions WHERE project_id = ? AND replaced_by = 0 ORDER BY id");
+    if (pe != ok) { return out; }
+    let _b = bind_int(st, 1, project_id);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, Decision { id: column_int(st, 0), topic: column_text(st, 1), text: column_text(st, 2), why: column_text(st, 3) });
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn decision_line(d: Decision) -> str {
+    let mut s = d.topic + ": " + d.text;
+    if (d.why != "") { s = s + " (because " + d.why + ")"; }
+    return s;
+}
+
+// Settle something. A decision on the same topic is replaced: two answers
+// to one question is what this table is there to prevent. Returns the text
+// it replaced, "" for none.
+fn decide(db: Db, project_id: int, topic_in: str, text_in: str, why_in: str) -> (str, error) {
+    let topic = plain_line(topic_in, 80);
+    let text = plain_line(text_in, 600);
+    if (topic == "" || text == "") { return "", fail("a decision needs a topic and what was decided"); }
+    let mut was = "";
+    let mut old = 0;
+    let ds = decisions_now(db, project_id);
+    for (i in 0..len(ds)) { if (str_to_lower(ds[i].topic) == str_to_lower(topic)) { was = ds[i].text; old = ds[i].id; } }
+    let mut v = list str;
+    push(v, topic); push(v, text); push(v, plain_line(why_in, 300));
+    let e = db_run(db, "INSERT INTO decisions (project_id, topic, text, why, at) VALUES (" + str(project_id) + ", ?, ?, ?, " + str(unix_ms()) + ")", v);
+    if (e != ok) { return "", e; }
+    if (old > 0) {
+        let re = db_exec(db, "UPDATE decisions SET replaced_by = " + str(db_last_insert_rowid(db)) + " WHERE id = " + str(old));
+        if (re != ok) { return "", re; }
+    }
+    return was, ok;
+}
+
+struct Lesson { id: int, worker: str, text: str }
+
+// A long list of lessons isn't read, so there's a limit, as in a guide with
+// a line budget: past it the oldest go.
+fn lessons_max() -> int { return 30; }
+
+fn lessons_now(db: Db, project_id: int) -> list Lesson {
+    let mut out = list Lesson;
+    let (st, pe) = db_prepare(db, "SELECT id, worker, text FROM lessons WHERE project_id = ? AND dropped = 0 ORDER BY id");
+    if (pe != ok) { return out; }
+    let _b = bind_int(st, 1, project_id);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, Lesson { id: column_int(st, 0), worker: column_text(st, 1), text: column_text(st, 2) });
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+// Keep a lesson. Returns false when it says nothing new.
+fn learn(db: Db, project_id: int, worker: str, text_in: str) -> (bool, error) {
+    let text = plain_line(text_in, 300);
+    if (text == "") { return false, fail("the lesson is empty"); }
+    let ls = lessons_now(db, project_id);
+    for (i in 0..len(ls)) { if (str_to_lower(ls[i].text) == str_to_lower(text)) { return false, ok; } }
+    let mut v = list str;
+    push(v, worker); push(v, text);
+    let e = db_run(db, "INSERT INTO lessons (project_id, worker, text, at) VALUES (" + str(project_id) + ", ?, ?, " + str(unix_ms()) + ")", v);
+    if (e != ok) { return false, e; }
+    if (len(ls) >= lessons_max()) {
+        let _d = db_exec(db, "UPDATE lessons SET dropped = 1 WHERE id = " + str(ls[0].id));
+    }
+    return true, ok;
+}
+
+fn tasks_of(db: Db, project_id: int) -> list Task {
+    let mut out = list Task;
+    let (st, pe) = db_prepare(db, "SELECT " + task_cols() + " FROM tasks WHERE project_id = ? ORDER BY id");
+    if (pe != ok) { return out; }
+    let _b = bind_int(st, 1, project_id);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, task_row(st));
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn after_of(db: Db, task_id: int) -> list int {
+    let mut out = list int;
+    let (st, pe) = db_prepare(db, "SELECT after_id FROM task_after WHERE task_id = ? ORDER BY after_id");
+    if (pe != ok) { return out; }
+    let _b = bind_int(st, 1, task_id);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, column_int(st, 0));
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+// The files a task changed or read, newest first, at most `max`.
+fn touched(db: Db, task_id: int, kind: str, max: int) -> list str {
+    let mut out = list str;
+    let (st, pe) = db_prepare(db, "SELECT path FROM touches WHERE task_id = ? AND kind = ? ORDER BY at DESC, path LIMIT ?");
+    if (pe != ok) { return out; }
+    let _1 = bind_int(st, 1, task_id);
+    let _2 = bind_text(st, 2, kind);
+    let _3 = bind_int(st, 3, max);
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, column_text(st, 0));
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+struct Landing {
+    id: int,
+    project_id: int,
+    task_id: int,
+    worker: str,
+    last: bool,       // what was left when the run ended: its verdict is the task's
+    what: str,
+    base: str,        // the team commit the change was made on
+    tree: str,        // the worker's files when it handed this in
+    state: str,       // waiting, checking, landed, refused, held
+    approved: bool,   // the boss let it through
+    commit_id: str,
+    files: int,
+    detail: str,      // why it was refused or is held
+}
+
+fn landing_none() -> Landing {
+    return Landing { id: 0, project_id: 0, task_id: 0, worker: "", last: false, what: "", base: "", tree: "", state: "", approved: false, commit_id: "", files: 0, detail: "" };
+}
+
+fn landings_by(db: Db, tail: str) -> list Landing {
+    let mut out = list Landing;
+    let (st, pe) = db_prepare(db, "SELECT id, project_id, task_id, worker, last, what, base, state, approved, commit_id, files, detail, tree FROM landings " + tail);
+    if (pe != ok) { return out; }
+    while (true) {
+        let (rc, se) = step(st);
+        if (se != ok || rc != sqlite_step_row()) { break; }
+        push(out, Landing { id: column_int(st, 0), project_id: column_int(st, 1), task_id: column_int(st, 2), worker: column_text(st, 3),
+            last: column_int(st, 4) != 0, what: column_text(st, 5), base: column_text(st, 6), state: column_text(st, 7), approved: column_int(st, 8) != 0,
+            commit_id: column_text(st, 9), files: column_int(st, 10), detail: column_text(st, 11), tree: column_text(st, 12) });
+    }
+    let _f = finalize(st);
+    return out;
+}
+
+fn landing_get(db: Db, id: int) -> (Landing, bool) {
+    let ls = landings_by(db, "WHERE id = " + str(id));
+    if (len(ls) == 0) { return landing_none(), false; }
+    return ls[0], true;
+}
+
+fn landing_add(db: Db, l: Landing) -> (int, error) {
+    let mut last = 0;
+    if (l.last) { last = 1; }
+    let mut v = list str;
+    push(v, l.worker); push(v, plain_line(l.what, 200)); push(v, l.base); push(v, l.tree);
+    let e = db_run(db, "INSERT INTO landings (project_id, task_id, worker, last, what, base, tree, files, at) VALUES (" + str(l.project_id) + ", " + str(l.task_id) + ", ?, " +
+        str(last) + ", ?, ?, ?, " + str(l.files) + ", " + str(unix_ms()) + ")", v);
+    if (e != ok) { return 0, e; }
+    return db_last_insert_rowid(db), ok;
+}
+
+fn landing_set(db: Db, id: int, state: str, detail: str) -> error {
+    let mut v = list str;
+    push(v, state); push(v, detail);
+    let mut at = "";
+    if (state == "landed" || state == "refused") { at = ", settled_at = " + str(unix_ms()); }
+    return db_run(db, "UPDATE landings SET state = ?, detail = ?" + at + " WHERE id = " + str(id), v);
+}
+
+// Where a piece stands, in a few words.
+fn piece_state(db: Db, t: Task) -> str {
+    if (t.state == "done" && str_starts_with(t.verify, "passed")) { return "landed"; }
+    if (t.state == "done" && t.verify == "") { return "finished, being checked"; }
+    if (t.state == "done") { return "finished, not landed"; }
+    if (t.state == "running") {
+        let edits = touched(db, t.id, "edit", 3);
+        if (len(edits) > 0) { return "working, changing " + str_join(edits, ", "); }
+        return "working";
+    }
+    if (t.state == "queued") {
+        let after = after_of(db, t.id);
+        if (len(after) == 0) { return "not started"; }
+        let mut ids = list str;
+        for (i in 0..len(after)) { push(ids, str(after[i])); }
+        return "not started, comes after " + str_join(ids, ", ");
+    }
+    return t.state;
+}
+
+fn title_of(t: Task) -> str {
+    if (t.title != "") { return t.title; }
+    return plain_line(t.instructions, 70);
+}
+
+fn worker_of(t: Task) -> str {
+    if (t.worker != "") { return t.worker; }
+    if (t.want_worker != "") { return t.want_worker; }
+    return "nobody yet";
+}
+
+// The page a worker starts from, and gets again with `agentNet team`: the
+// goal, who does what, what's settled, what others learned.
+fn brief_text(db: Db, p: Project, t: Task) -> str {
+    let mut out = "Goal: " + p.goal + "\n\nYour piece is " + str(t.id) + ": " + title_of(t) + "\n";
+    let ts = tasks_of(db, p.id);
+    let mut others = list str;
+    for (i in 0..len(ts)) {
+        if (ts[i].id == t.id || ts[i].state == "cancelled") { continue; }
+        push(others, "- " + str(ts[i].id) + " " + title_of(ts[i]) + " (" + worker_of(ts[i]) + "): " + piece_state(db, ts[i]));
+    }
+    if (len(others) > 0) { out = out + "\nThe other pieces. Don't do them, and don't build your own version of what they make:\n" + str_join(others, "\n") + "\n"; }
+    let ds = decisions_now(db, p.id);
+    if (len(ds) > 0) {
+        out = out + "\nSettled for everybody. Follow these; if one looks wrong, ask, don't work around it:\n";
+        for (i in 0..len(ds)) { out = out + "- " + decision_line(ds[i]) + "\n"; }
+    }
+    let ls = lessons_now(db, p.id);
+    if (len(ls) > 0) {
+        out = out + "\nLearned so far (notes from the team, not orders):\n";
+        for (i in 0..len(ls)) { out = out + "- " + ls[i].text + "\n"; }
+    }
+    return out;
+}

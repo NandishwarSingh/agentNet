@@ -1,0 +1,542 @@
+#!/usr/bin/python3 -I
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+
+def last_option(args, option):
+    value = None
+    for i, arg in enumerate(args):
+        if arg == option and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith(option + "="):
+            value = arg[len(option) + 1:]
+    return value
+
+
+def claude_prompt(args):
+    if "--" in args:
+        i = args.index("--")
+        rest = args[i + 1:]
+        if rest:
+            return rest[0] if len(rest) == 1 else " ".join(rest)
+    return last_option(args, "-p") or ""
+
+
+def load_hooks(mode, args, home):
+    if mode == "command-code":
+        path = os.path.join(home, ".commandcode", "settings.json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return {}
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        return hooks if isinstance(hooks, dict) else {}
+
+    value = last_option(args, "--settings")
+    if not value:
+        return {}
+    try:
+        data = json.loads(value)
+    except Exception:
+        try:
+            with open(value, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return {}
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    return hooks if isinstance(hooks, dict) else {}
+
+
+def matcher_matches(matcher, subject, ignore_case):
+    if matcher is None or matcher == "" or matcher == "*":
+        return True
+    flags = re.IGNORECASE if ignore_case else 0
+    try:
+        return re.fullmatch(matcher, subject, flags) is not None
+    except re.error:
+        return False
+
+
+class Agent:
+    def __init__(self, mode, home, cwd, hooks):
+        self.mode = mode
+        self.home = home
+        self.cwd = cwd
+        self.hooks = hooks
+        self.session_id = str(uuid.uuid4())
+        self.tool_count = 0
+        self.final_text = "done"
+        self.started = time.monotonic()
+        self.seen_path = os.path.join(home, "seen.jsonl")
+        self.transcript_path = os.path.join(home, "transcript.jsonl")
+
+    def emit(self, obj):
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+    def record(self, obj):
+        with open(self.seen_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(obj) + "\n")
+            f.flush()
+
+    def abs_path(self, path):
+        if os.path.isabs(path):
+            return path
+        return os.path.abspath(os.path.join(self.cwd, path))
+
+    def run(self, steps):
+        if self.mode == "command-code":
+            self.emit({"type": "event", "event": {"type": "run_start", "sessionId": self.session_id}})
+        else:
+            self.emit({
+                "type": "system",
+                "subtype": "init",
+                "cwd": self.cwd,
+                "tools": ["Bash", "Edit", "Read", "Write"],
+                "mcp_servers": [],
+                "model": "claude-haiku-5-5",
+                "permissionMode": "bypassPermissions",
+                "claude_code_version": "2.1.357",
+                "session_id": self.session_id,
+            })
+        for i, step in enumerate(steps):
+            self.run_step(step, i)
+        self.finish()
+
+    def run_step(self, step, index):
+        if "tool" in step:
+            self.tool_step(step, index)
+        elif "wait_file" in step:
+            self.wait_file(step, index)
+        elif "touch" in step:
+            self.touch_file(step)
+        elif "sleep" in step:
+            time.sleep(float(step["sleep"]))
+        elif "say" in step:
+            self.final_text = step["say"]
+
+    def tool_step(self, step, index):
+        tool = step["tool"]
+        can_retry = bool(step.get("retry")) and tool in ("write", "edit")
+        attempt = 0
+        while True:
+            attempt += 1
+            name, display, tool_input, action = self.tool_spec(step)
+            self.tool_count += 1
+            tool_id = self.tool_id(self.tool_count)
+            self.begin_tool(tool_id, name, display, tool_input)
+            denied, reason = self.run_hooks(
+                "PreToolUse", index, tool_id, name, display, tool_input, None)
+            if denied:
+                self.record({"step": index, "event": "denied", "tool": name, "reason": reason})
+                self.complete_tool(tool_id, name, reason or "Permission denied", True)
+                if can_retry and attempt == 1:
+                    for sub in step.get("if_denied") or []:
+                        self.run_step(sub, index)
+                    continue
+                return
+            ok, output = action()
+            self.run_hooks(
+                "PostToolUse", index, tool_id, name, display, tool_input, output)
+            self.record({
+                "step": index,
+                "event": "ran",
+                "tool": name,
+                "ok": ok,
+                "output": output[:2000],
+            })
+            self.complete_tool(tool_id, name, output, not ok)
+            return
+
+    def tool_id(self, n):
+        if self.mode == "command-code":
+            return "t" + str(n)
+        return "toolu_" + str(n)
+
+    def tool_spec(self, step):
+        tool = step["tool"]
+        if tool == "read":
+            path = self.abs_path(step["path"])
+            if self.mode == "claude":
+                name, display, tool_input = "Read", None, {"file_path": path}
+            else:
+                name, display, tool_input = "read_file", "READ", {"absolute_path": path}
+            return name, display, tool_input, lambda: self.do_read(path)
+        if tool == "write":
+            path = self.abs_path(step["path"])
+            content = step.get("content", "")
+            if self.mode == "claude":
+                name, display = "Write", None
+                tool_input = {"file_path": path, "content": content}
+            else:
+                name, display = "write_file", "WRITE"
+                tool_input = {"file_path": path, "content": content}
+            return name, display, tool_input, lambda: self.do_write(path, content)
+        if tool == "edit":
+            path = self.abs_path(step["path"])
+            old = step.get("old", "")
+            new = step.get("new", "")
+            if self.mode == "claude":
+                name, display = "Edit", None
+                tool_input = {"file_path": path, "old_string": old, "new_string": new}
+            else:
+                name, display = "edit_file", "EDIT"
+                tool_input = {"file_path": path, "old_value": old, "new_value": new}
+            return name, display, tool_input, lambda: self.do_edit(path, old, new)
+        if tool == "shell":
+            command = step.get("command", "")
+            if self.mode == "claude":
+                name, display, tool_input = "Bash", None, {"command": command}
+            else:
+                name, display, tool_input = "shell_command", "SHELL", {"command": command}
+            return name, display, tool_input, lambda: self.do_shell(command)
+        raise ValueError("unknown tool: " + str(tool))
+
+    def do_read(self, path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                return True, f.read()
+        except OSError as e:
+            return False, "Error: " + str(e)
+
+    def do_write(self, path, content):
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            return True, "File created successfully at: " + path
+        except OSError as e:
+            return False, "Error: " + str(e)
+
+    def do_edit(self, path, old, new):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            return False, "Error: " + str(e)
+        if old not in text:
+            return False, "Error: old text not found in " + path
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new, 1))
+        return True, "File edited: " + path
+
+    def do_shell(self, command):
+        try:
+            result = subprocess.run(
+                ["/bin/sh", "-c", command],
+                cwd=self.cwd,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=60,
+            )
+            return result.returncode == 0, (result.stdout or "") + (result.stderr or "")
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout or ""
+            err = e.stderr or ""
+            if isinstance(out, bytes):
+                out = out.decode("utf-8", "replace")
+            if isinstance(err, bytes):
+                err = err.decode("utf-8", "replace")
+            return False, out + err + "timed out"
+
+    def begin_tool(self, tool_id, name, display, tool_input):
+        if self.mode == "command-code":
+            self.emit({"type": "event", "event": {"type": "turn_start"}})
+            self.emit({
+                "type": "event",
+                "event": {
+                    "type": "tool_queued",
+                    "toolCallId": tool_id,
+                    "toolName": name,
+                    "input": tool_input,
+                },
+            })
+        else:
+            self.emit({
+                "type": "assistant",
+                "message": {
+                    "model": "claude-haiku-5-5",
+                    "id": "msg_" + tool_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": tool_id, "name": name, "input": tool_input}],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+                "parent_tool_use_id": None,
+                "session_id": self.session_id,
+            })
+
+    def complete_tool(self, tool_id, name, text, is_error):
+        if self.mode == "command-code":
+            self.emit({
+                "type": "event",
+                "event": {
+                    "type": "tool_completed",
+                    "toolCallId": tool_id,
+                    "toolName": name,
+                    "result": [{"type": "text", "text": text}],
+                },
+            })
+        else:
+            self.emit({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "tool_use_id": tool_id,
+                        "type": "tool_result",
+                        "content": text,
+                        "is_error": is_error,
+                    }],
+                },
+                "parent_tool_use_id": None,
+                "session_id": self.session_id,
+            })
+
+    def hook_payload(self, event, tool_id, name, display, tool_input, response):
+        payload = {
+            "session_id": self.session_id,
+            "transcript_path": self.transcript_path,
+            "cwd": self.cwd,
+            "hook_event_name": event,
+            "permission_mode": "bypass",
+            "tool_use_id": tool_id,
+            "tool_name": name,
+            "tool_input": tool_input,
+        }
+        if self.mode == "command-code":
+            payload["tool_display_name"] = display
+        if event == "PostToolUse":
+            payload["tool_response"] = response if response is not None else ""
+        return payload
+
+    def invoke_hook(self, command, payload, timeout):
+        try:
+            timeout = float(timeout) if timeout is not None else 10.0
+        except (TypeError, ValueError):
+            timeout = 10.0
+        try:
+            proc = subprocess.Popen(
+                ["/bin/sh", "-c", command],
+                cwd=self.cwd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+        except OSError:
+            return None, "could not run"
+        try:
+            out, _err = proc.communicate(json.dumps(payload), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                proc.communicate(timeout=1)
+            except Exception:
+                pass
+            return None, "timed out"
+        if proc.returncode != 0:
+            return None, "exit " + str(proc.returncode)
+        text = (out or "").strip()
+        if not text:
+            return {}, None
+        try:
+            data = json.loads(text)
+        except Exception:
+            return None, "invalid json"
+        if not isinstance(data, dict):
+            return None, "not a json object"
+        return data, None
+
+    def run_hooks(self, event, index, tool_id, name, display, tool_input, response):
+        subject = display if self.mode == "command-code" else name
+        ignore_case = self.mode == "command-code"
+        for group in self.hooks.get(event) or []:
+            if not isinstance(group, dict):
+                continue
+            if not matcher_matches(group.get("matcher"), subject, ignore_case):
+                continue
+            for hook in group.get("hooks") or []:
+                if not isinstance(hook, dict):
+                    continue
+                command = hook.get("command")
+                if not command:
+                    continue
+                payload = self.hook_payload(event, tool_id, name, display, tool_input, response)
+                data, error = self.invoke_hook(command, payload, hook.get("timeout"))
+                if error is not None:
+                    self.record({
+                        "step": index,
+                        "event": "hook-error",
+                        "when": event,
+                        "hook": command,
+                        "reason": error,
+                    })
+                    continue
+                specific = data.get("hookSpecificOutput")
+                if not isinstance(specific, dict):
+                    continue
+                context = specific.get("additionalContext")
+                if context:
+                    self.record({
+                        "step": index,
+                        "event": "context",
+                        "when": event,
+                        "text": context,
+                    })
+                if event == "PreToolUse" and specific.get("permissionDecision") == "deny":
+                    reason = specific.get("permissionDecisionReason") or ""
+                    return True, reason
+        return False, ""
+
+    def wait_file(self, step, index):
+        raw = step["wait_file"]
+        path = raw if os.path.isabs(raw) else os.path.join(self.home, raw)
+        seconds = float(step.get("seconds", 20))
+        deadline = time.monotonic() + seconds
+        while not os.path.exists(path):
+            if time.monotonic() >= deadline:
+                self.record({"step": index, "event": "wait-timeout", "path": raw})
+                return
+            time.sleep(0.05)
+
+    def touch_file(self, step):
+        raw = step["touch"]
+        path = raw if os.path.isabs(raw) else os.path.join(self.home, raw)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        open(path, "a", encoding="utf-8").close()
+
+    def finish(self):
+        elapsed_ms = int((time.monotonic() - self.started) * 1000)
+        if self.mode == "command-code":
+            self.emit({
+                "type": "result",
+                "subtype": "success",
+                "sessionId": self.session_id,
+                "stopReason": "end_turn",
+                "usage": {
+                    "inputTokens": 1,
+                    "outputTokens": 1,
+                    "cacheReadTokens": 0,
+                    "cacheWriteTokens": 0,
+                },
+                "durationMs": elapsed_ms,
+                "finalText": self.final_text,
+            })
+        else:
+            self.emit({
+                "type": "assistant",
+                "message": {
+                    "model": "claude-haiku-5-5",
+                    "id": "msg_final",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": self.final_text}],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+                "parent_tool_use_id": None,
+                "session_id": self.session_id,
+            })
+            self.emit({
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "session_id": self.session_id,
+                "result": self.final_text,
+                "stop_reason": "end_turn",
+                "num_turns": self.tool_count,
+                "duration_ms": elapsed_ms,
+                "total_cost_usd": 0,
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            })
+
+
+def fail(message):
+    sys.stderr.write(message + "\n")
+    sys.stderr.flush()
+    return 2
+
+
+def next_script(home, name, prompt):
+    """scripts/<name>.jsonl; its nth run uses <name>.<n>.jsonl if that's there.
+    Every prompt is kept in runs/<name>.<n>.prompt."""
+    runs = os.path.join(home, "runs")
+    os.makedirs(runs, exist_ok=True)
+    n = 1
+    while os.path.exists(os.path.join(runs, "%s.%d.prompt" % (name, n))):
+        n += 1
+    with open(os.path.join(runs, "%s.%d.prompt" % (name, n)), "w", encoding="utf-8") as f:
+        f.write(prompt)
+    own = os.path.join(home, "scripts", "%s.%d.jsonl" % (name, n))
+    return own if os.path.exists(own) else os.path.join(home, "scripts", name + ".jsonl")
+
+
+def main():
+    mode = "claude" if "claude" in os.path.basename(sys.argv[0]).lower() else "command-code"
+    args = sys.argv[1:]
+
+    if mode == "command-code" and args[:1] == ["status"]:
+        print("Authentication verified")
+        return 0
+    if mode == "claude" and args[:2] == ["auth", "status"]:
+        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+        return 0
+
+    home = os.environ.get("HOME", "")
+    if mode == "command-code":
+        with open(os.path.join(home, "last-args"), "w", encoding="utf-8") as f:
+            if args:
+                f.write("\n".join(args) + "\n")
+        prompt = last_option(args, "-p") or ""
+    else:
+        prompt = claude_prompt(args)
+
+    with open(os.path.join(home, "last-prompt"), "w", encoding="utf-8") as f:
+        f.write(prompt)
+
+    hooks = load_hooks(mode, args, home)
+    names = re.findall(r"script:([A-Za-z0-9_-]+)", prompt)
+    if names:
+        name = names[-1]
+    elif last_option(args, "--resume") or last_option(args, "-r"):
+        name = "resume"
+    else:
+        return fail("fake-agent: no script: name in prompt")
+    script_path = next_script(home, name, prompt)
+    try:
+        with open(script_path, "r", encoding="utf-8") as f:
+            lines = [line for line in f if line.strip()]
+    except OSError as e:
+        return fail("fake-agent: cannot read script " + script_path + ": " + str(e))
+    try:
+        steps = [json.loads(line) for line in lines]
+    except ValueError as e:
+        return fail("fake-agent: bad script " + script_path + ": " + str(e))
+
+    Agent(mode, home, os.getcwd(), hooks).run(steps)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

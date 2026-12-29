@@ -43,6 +43,10 @@ case "$prompt" in
            echo "a new file" > added.txt
            pwd > "$HOME/last-cwd"
            cat "$f/simple.ndjson" ;;
+    research*) # answers with $HOME/facts.json, and with facts2.json the next time
+               printf '%s' "$2" > "$HOME/last-prompt"
+               cp "$HOME/facts.json" facts.json; [ -f "$HOME/facts2.json" ] && mv "$HOME/facts2.json" "$HOME/facts.json"
+               cat "$f/simple.ndjson" ;;
     good*) echo "good" >> README.md; cat "$f/simple.ndjson" ;;
     netsens*) # a short task that needs the network: fails while net-off exists
               if [ -f "$HOME/net-off" ]; then cat "$f/netdown.ndjson"; echo "Error: Unable to connect to the API. Please check your network connection." >&2; exit 1; fi
