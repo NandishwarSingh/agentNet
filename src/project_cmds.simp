@@ -150,7 +150,9 @@ fn project_diff_text(dir: str, p: Project) -> (str, str, error) {
 }
 
 // Change one of a project's settings. A new setup is tried again at once.
-fn project_change(db: Db, p: Project, what: str, value: str) -> error {
+// Change what a project was set up with. Its running workers were told the old
+// test and goal when they started, so they hear the new ones.
+fn project_change(db: Db, dir: str, p: Project, what: str, value: str) -> error {
     let mut col = "";
     if (what == "test") { col = "test_cmd"; }
     if (what == "setup") { col = "setup_cmd"; }
@@ -158,6 +160,15 @@ fn project_change(db: Db, p: Project, what: str, value: str) -> error {
     if (what == "goal") { col = "goal"; }
     if (col == "") { return fail("a project has test, setup, copy and goal to set, not " + what); }
     project_set(db, p.id, col, value);
+    if (what == "test" || what == "goal") {
+        let mut note = "The project's goal is now: " + plain_line(value, 1000);
+        if (what == "test") {
+            note = "What every part has to pass is now: " + plain_line(value, 1000);
+            if (value == "") { note = "Parts don't have to pass a test any more before they land."; }
+        }
+        let _n = note_all(db, dir, p.id, 0, "decision", note);
+        team_refresh(db, dir, p.id);
+    }
     if (what == "setup" || what == "copy") {
         project_set(db, p.id, "warm_error", "");
         project_set(db, p.id, "warm_tip", "");
@@ -239,7 +250,7 @@ fn cmd_project(args: list str) -> int {
         else { team_refresh(db, dir, p.id); }
         e = le;
     }
-    else if (args[1] == "set" && n == 4) { e = project_change(db, p, args[2], args[3]); out = args[2] + " is set"; }
+    else if (args[1] == "set" && n == 4) { e = project_change(db, dir, p, args[2], args[3]); out = args[2] + " is set"; }
     else if (args[1] == "close" && n == 2) {
         let ts = running_in(db, p.id, 0);
         if (len(ts) > 0) { return project_failed(db, "it still has tasks running; cancel them first"); }

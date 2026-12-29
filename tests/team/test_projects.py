@@ -169,6 +169,19 @@ class Projects(unittest.TestCase):
         n.finished(a)
         self.assertIn("four spaces", n.seen("w1", "denied")[0]["reason"])
 
+    def test_a_new_test_reaches_running_workers(self):
+        n = self.net("w1")
+        n.project("--test", "false")
+        n.script("w1", "work", touch("ready"), wait_for("go"), write("a.py", "a\n", retry=True), say("done"))
+        a = n.piece("work")
+        n.up()
+        n.wait("it to run", lambda: n.reached("w1", "ready"))
+        n.cli("project", "shop", "set", "test", "test -f a.py")
+        n.signal("w1", "go")
+        n.finished(a)
+        self.assertIn("has to pass is now: test -f a.py", n.seen("w1", "denied")[0]["reason"])
+        self.assertTrue(n.verdict(a).startswith("passed"), n.verdict(a))
+
     def test_a_note_to_a_task_on_its_own(self):
         n = self.net("w1")
         n.script("w1", "alone", touch("ready"), wait_for("go"), write("a.py", "a\n", retry=True), say("done"))
