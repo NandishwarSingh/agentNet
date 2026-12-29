@@ -1,7 +1,8 @@
 // What went wrong with a run, and what to do about it (PLAN.md C2).
 //
 //   connection  the worker couldn't reach its model: try again later, with
-//               a growing delay, keeping the partial work; give up after 5
+//               a growing delay, in the same conversation once it has got
+//               anywhere, else keeping the partial work; give up after 5
 //               in a row that got nowhere, or 20 in all
 //   quota       the worker hit a usage or rate limit: pause that worker
 //               until its reset time (30 min if none is given) and give the

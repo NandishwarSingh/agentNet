@@ -15,6 +15,7 @@ prompt="$2"
 # last one wins: a boss's answer comes after the instructions);
 # a prompt given to agentNet run starts with the name
 case "$prompt" in
+    "The connection to the model dropped"*) prompt=dropped ;;
     *fake:*) prompt=$(printf '%s' "$prompt" | grep -o 'fake:[a-z]*' | tail -1 | cut -d: -f2) ;;
 esac
 case "$prompt" in
@@ -75,7 +76,9 @@ case "$prompt" in
                 cat "$f/netdown.ndjson"; echo "Error: Unable to connect to the API. Please check your network connection." >&2; exit 1
             fi
             echo "flaky-done" >> README.md; cat "$f/simple.ndjson" ;;
-    choppy*) # does some work every time before the connection goes, 7 times
+    choppy*|dropped*) # does some work every time before the connection goes, 7 times
+            if [ -f "$HOME/forgets" ] && [ "$prompt" = dropped ]; then echo "Error: No conversation found with that id" >&2; exit 1; fi
+            printf '%s\n' "$prompt $*" | tr '\n' ' ' | grep -o -- '^[a-z]*\|--resume [^ ]*' | tr '\n' ' ' >> "$HOME/choppy-log"; echo >> "$HOME/choppy-log"
             n=$(cat "$HOME/choppy-count" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/choppy-count"
             if [ "$n" -lt 7 ]; then
                 grep -v '"type":"result"' "$f/tools.ndjson"; tail -1 "$f/netdown.ndjson"

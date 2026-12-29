@@ -63,7 +63,13 @@ wait_for 20 '[ "$(state 4)" = done ]' && [ "$(db "SELECT attempts FROM tasks WHE
 grep -q 'task 4 on w1: the run crashed (exit 137)' "$AGENTNET_HOME/service.log" && ok "the crash is logged with its exit code" || no "crash log"
 # a line that drops again and again, with work done in between
 "$bin" task "fake:choppy" --repo "$repo" --worker w1 > /dev/null
-choppy=$(db "SELECT max(id) FROM tasks")
+choppy=$(db "SELECT max(id) FROM tasks"); h1="$AGENTNET_HOME/boxes/w1"
 wait_for 40 '[ "$(state $choppy)" = done ]' && [ "$(db "SELECT attempts FROM tasks WHERE id = $choppy")" = 7 ] && ok "a run that got somewhere before the line dropped isn't counted against the task" || no "choppy: $(state $choppy) $(db "SELECT attempts, result FROM tasks WHERE id = $choppy")"
+session=$(tail -1 "$h1/fixtures/netdown.ndjson" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
+[ "$(grep -c '' "$h1/choppy-log")" = 8 ] && [ "$(sed 1d "$h1/choppy-log" | grep -c -- "^dropped --resume $session")" = 7 ] && ok "and goes on with the same conversation each time" || no "conversations: $(cat "$h1/choppy-log")"
+rm -f "$h1/choppy-count" "$h1/choppy-log"; echo 5 > "$h1/choppy-count"; touch "$h1/forgets"
+"$bin" task "fake:choppy" --repo "$repo" --worker w1 > /dev/null; lost=$((choppy + 1))
+wait_for 40 '[ "$(state $lost)" = done ]' && [ "$(sort -u "$h1/choppy-log" | tr -d ' ')" = choppy ] && ok "a conversation that can't be continued: a fresh run goes on from its files" || no "lost: $(state $lost) $(db "SELECT result FROM tasks WHERE id = $lost") $(cat "$h1/choppy-log")"
+rm -f "$h1/forgets"
 "$bin" down > /dev/null
 exit $fail

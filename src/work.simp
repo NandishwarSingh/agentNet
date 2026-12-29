@@ -68,13 +68,15 @@ struct Active {
     prompt: str,      // what this run was started with, and the conversation
     resume: str,      // it continued, to start it once more another way
     efforts: int,     // how often its effort was changed for the program
+    talk: str,        // the conversation a dropped connection cut off, and
+    again_at: int,    // when it's picked up again, now_ms (phase waiting)
 }
 
 fn active_new(w: Worker, t: Task) -> Active {
     return Active { worker: w.name, task_id: t.id, w: w, t: t, phase: "setup", step: "", apply: "", job: job_none(),
         h: run_handle_none(), model: "", started_at: 0, ending: "", kill_at: 0, r: run_result_empty(), requeue: "", retry: "", retry_ms: 0, warned: false, nudges: 0,
         p: project_none(), mail: mail_seen_new(), mark: "", dry: 0, first_at: 0, resumes: 0, over: hand_over_none(),
-        prompt: "", resume: "", efforts: 0 };
+        prompt: "", resume: "", efforts: 0, talk: "", again_at: 0 };
 }
 
 fn work_out_fd(a: Active) -> int {
@@ -101,6 +103,7 @@ fn work_step(a_in: Active, rev_out: int, rev_err: int) -> Active {
 // Has the current phase's process ended, or run out of time?
 fn work_over(a: Active) -> bool {
     if (a.phase == "settle") { return true; }  // looked at again every round
+    if (a.phase == "waiting") { return now_ms() >= a.again_at; }
     if (a.phase == "run") { return !run_open(a.h) || run_late(a.h); }
     return !job_open(a.job) || job_late(a.job);
 }
@@ -581,6 +584,17 @@ fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
         a.retry = kind;
         a.requeue = "it ran out of time after " + str((unix_ms() - a.started_at) / 60000) + " minutes";
     }
+    if (a.talk != "" && a.resume == a.talk && a.r.turns == 0 && (kind == "failed" || kind == "crash")) {
+        // the program couldn't pick that conversation up; a fresh run can go
+        // on from the files
+        log_task(dir, a, "its conversation can't be continued (" + first + ")");
+        a.talk = "";
+        a.resume = "";
+        a.retry = "connection";
+        a.requeue = "the connection to the model dropped";
+        let (b, going) = begin_collect(db, dir, a);
+        return b, going;
+    }
     if (kind == "connection" || kind == "crash") {
         // it did some work before the line went: a bad line, not a dead one
         if (kind == "connection" && a.r.tool_calls > 0) { task_drops_forget(db, a.task_id, drops_max()); }
@@ -589,6 +603,21 @@ fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
         if (attempt >= limit) {
             fail_task(db, dir, a, "gave up after " + str(limit) + " tries (" + kind + "): " + msg);
             return a, false;
+        }
+        if (kind == "connection") {
+            // what it has read and worked out is worth more than its files:
+            // the same conversation goes on, once it has got anywhere
+            let mut talk = a.r.session;
+            if (a.r.tool_calls == 0) { talk = a.talk; }
+            if (talk != "") {
+                let _c = task_retry_later(db, a.task_id, kind, 0);
+                a.talk = talk;
+                a.job = job_none();
+                a.phase = "waiting";
+                a.again_at = now_ms() + retry_delay_ms(kind, attempt);
+                log_task(dir, a, "the connection to the model dropped; going on with the same conversation in " + str(retry_delay_ms(kind, attempt) / 1000) + " s");
+                return a, true;
+            }
         }
         a.retry = kind;
         a.retry_ms = retry_delay_ms(kind, attempt);
@@ -724,6 +753,10 @@ fn work_advance(db: Db, dir: str, a: Active) -> (Active, bool) {
     if (a.phase == "setup") { let (b, going) = advance_setup(db, dir, a); return b, going; }
     if (a.phase == "run") { let (b, going) = advance_run(db, dir, a); return b, going; }
     if (a.phase == "settle") { let (b, going) = begin_collect(db, dir, a); return b, going; }
+    if (a.phase == "waiting") {
+        let (b, going) = begin_run(db, dir, a, "The connection to the model dropped while you were working, and it's back. Your files are as you left them. Go on where you were.", a.talk);
+        return b, going;
+    }
     if (a.p.id > 0) { let (b, going) = piece_collected(db, dir, a); return b, going; }
     let (diff, de) = ws_diff_end(a.job);
     collected(db, dir, a, diff, de);
@@ -808,7 +841,7 @@ fn work_drop_job(a: Active) {
 // nothing to keep. Returns the work and whether it goes on.
 fn take_off(db: Db, dir: str, a_in: Active, ending: str, reason: str) -> (Active, bool) {
     let mut a = a_in;
-    if (a.phase == "settle") {
+    if (a.phase == "settle" || a.phase == "waiting") {
         // its run is over; what it made is collected as partial work
         a.requeue = reason;
         let (b, going) = begin_collect(db, dir, a);
