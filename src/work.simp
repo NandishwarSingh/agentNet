@@ -582,6 +582,8 @@ fn advance_run(db: Db, dir: str, a_in: Active) -> (Active, bool) {
         a.requeue = "it ran out of time after " + str((unix_ms() - a.started_at) / 60000) + " minutes";
     }
     if (kind == "connection" || kind == "crash") {
+        // it did some work before the line went: a bad line, not a dead one
+        if (kind == "connection" && a.r.tool_calls > 0) { task_drops_forget(db, a.task_id, drops_max()); }
         let attempt = task_tries(db, a.task_id, kind) + 1;
         let limit = max_attempts(kind);
         if (attempt >= limit) {

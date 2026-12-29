@@ -337,7 +337,7 @@ time. It tells them apart by the run's error text and stderr only, never the
 worker's own words, so a task about rate limits can't pause its worker.
 
 - A dropped connection is retried after 30 seconds, then 1, 2 and 4 minutes.
-  The fifth failure fails the task.
+  The fifth one in a row that got nothing done fails the task.
 - A usage or rate limit pauses that worker until the reset time the program
   reports (30 minutes if there's none), gives the task to another worker and
   sends one `worker w1 is down` line. The worker comes back by itself. If the

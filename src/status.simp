@@ -215,7 +215,8 @@ fn status_projects(db: Db, running: list Task) -> str {
         let (held, _h) = count_rows(db, "SELECT count(*) FROM landings WHERE state = 'held'" + id);
         out = out + "project " + ps[i].name + ": " + str(over) + " of " + plural(all, "piece", "pieces") + " finished, " + plural(parts, "part", "parts") + " landed";
         if (held > 0) { out = out + ", " + str(held) + " held for you"; }
-        if (ps[i].warm_error != "") { out = out + ", its setup fails"; }
+        if (ps[i].warm_error != "" && ps[i].warm == 0) { out = out + ", its setup fails"; }
+        else if (ps[i].warm_error != "") { out = out + ", its setup fails with the newest parts"; }
         out = out + "\n";
         for (k in 0..len(running)) {
             if (running[k].project_id != ps[i].id) { continue; }

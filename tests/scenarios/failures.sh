@@ -61,5 +61,9 @@ wait_for 5 '[ "$(wstate w1)" = ready ]' && ok "a paused worker is ready again wh
 "$bin" task "fake:crashonce" --repo "$repo" --worker w1 > /dev/null  # 4
 wait_for 20 '[ "$(state 4)" = done ]' && [ "$(db "SELECT attempts FROM tasks WHERE id = 4")" = 1 ] && ok "a crashed run is restarted and finishes" || no "crash: $(state 4) attempts $(db "SELECT attempts FROM tasks WHERE id = 4")"
 grep -q 'task 4 on w1: the run crashed (exit 137)' "$AGENTNET_HOME/service.log" && ok "the crash is logged with its exit code" || no "crash log"
+# a line that drops again and again, with work done in between
+"$bin" task "fake:choppy" --repo "$repo" --worker w1 > /dev/null
+choppy=$(db "SELECT max(id) FROM tasks")
+wait_for 40 '[ "$(state $choppy)" = done ]' && [ "$(db "SELECT attempts FROM tasks WHERE id = $choppy")" = 7 ] && ok "a run that got somewhere before the line dropped isn't counted against the task" || no "choppy: $(state $choppy) $(db "SELECT attempts, result FROM tasks WHERE id = $choppy")"
 "$bin" down > /dev/null
 exit $fail

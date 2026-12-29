@@ -2,6 +2,7 @@
 //
 //   connection  the worker couldn't reach its model: try again later, with
 //               a growing delay, keeping the partial work; give up after 5
+//               in a row that got nowhere, or 20 in all
 //   quota       the worker hit a usage or rate limit: pause that worker
 //               until its reset time (30 min if none is given) and give the
 //               task to another worker
@@ -81,6 +82,8 @@ fn max_attempts(kind: str) -> int {
     if (kind == "setup" || kind == "timeout") { return 2; }
     return 1;
 }
+
+fn drops_max() -> int { return 20; }
 
 fn env_int(name: str, fallback: int) -> int {
     let (v, has) = env(name);

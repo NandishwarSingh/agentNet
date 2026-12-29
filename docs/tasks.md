@@ -335,7 +335,7 @@ with `partial.diff` applied and the handoff note in its prompt.
 | Making the workspace | 10 minutes |
 | Setting up the check | 10 minutes, and again for a second run |
 | The test command | 20 minutes, and again for a second run |
-| Connection retries | 5 tries, waiting 30 s, 1, 2 and 4 min |
+| Connection retries | 5 tries in a row that got nothing done, waiting 30 s, 1, 2 and 4 min; 20 in all |
 | Crash retries | 3 tries, waiting 5 s and 10 s |
 | Tries at starting a task | 2, the first one pausing the worker for 30 minutes |
 | Usage limit pause | the reset time in the message, or 30 minutes |
