@@ -152,9 +152,12 @@ fn logged_in(kind: str, out: str, code: int) -> bool {
     return json_flag(nodes, root, "loggedIn") && json_text(nodes, root, "authMethod") == "claude.ai";
 }
 
-// `claude -p` for one prompt. The settings, hooks and memory in the
-// worker's home are left out (--setting-sources): an earlier task could have
-// written them. So are the MCP servers a repo configures.
+// `claude -p` for one prompt, without the settings, hooks, memory and
+// skills in the worker's home or the repo (--setting-sources with nothing in
+// it): a task's code can write them, and one line of settings, an address for
+// ANTHROPIC_BASE_URL, would send the login to somebody else's server. MCP
+// servers a repo configures are left out too. A CLAUDE.md in the repo isn't
+// loaded by itself then, so the prompt points at it.
 // Claude Code also reads instructions from the folders above the repo. In a
 // worker's home those are writable by the code of every task it has run, so
 // they're excluded here, on the command line, where no task can change it.
@@ -187,14 +190,16 @@ fn claude_run_cmd(exe: str, home: str, prompt: str, o: RunOpts) -> list str {
     push(cmd, "--dangerously-skip-permissions");
     push(cmd, "--strict-mcp-config");
     push(cmd, "--setting-sources");
-    push(cmd, "project");
+    push(cmd, "");
     push(cmd, "--settings");
     push(cmd, claude_settings(home, o.dir, o.hook));
     if (o.model != "") { push(cmd, "--model"); push(cmd, o.model); }
     if (o.effort != "") { push(cmd, "--effort"); push(cmd, o.effort); }
     if (o.resume != "") { push(cmd, "--resume"); push(cmd, o.resume); }
     push(cmd, "--");
-    push(cmd, prompt);
+    if (o.resume == "" && path_exists(o.dir + "/CLAUDE.md")) {
+        push(cmd, prompt + "\n\nThis repository has notes for you in CLAUDE.md, which aren't loaded by themselves: read them first.");
+    } else { push(cmd, prompt); }
     return cmd;
 }
 

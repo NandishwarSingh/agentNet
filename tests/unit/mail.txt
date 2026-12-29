@@ -1,0 +1,29 @@
+normal file: [hello from mail]
+normal file, short limit: [hello]
+over the limit: [0123456789012345678901234]
+symlink made: true, read: []
+fifo made: true, read: [], at once: true
+folder: []
+missing: []
+commit 40 hex: true
+commit 39: false
+commit 41: false
+commit upper: false
+commit non-hex letter: false
+commit empty: false
+ask 3: 3
+land 42: 42
+learned 7: 7
+ask negative: 0
+ask trailing sign: 0
+ask leading zeros: 3
+ask long 10 digits: 0
+ask 9 digits: 123456789
+ask letters: 0
+ask mixed: 0
+ask empty number: 0
+ask wrong suffix: 0
+write whole: ok true, matches true, length 42, temp left false
+overwrite whole: ok true, matches true, temp left false
+large whole: ok true, matches true, length 50000, temp left false
+cleaned up: true

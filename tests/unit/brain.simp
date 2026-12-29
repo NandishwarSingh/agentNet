@@ -1,0 +1,223 @@
+// Projects, decisions, lessons, landings, and the brief a piece starts from.
+import "../../src/brain.simp";
+import "../../src/tasks.simp";
+import "../../src/db.simp";
+import "../../src/paths.simp";
+import "../../.toolchain/simple/lib/sqlite.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+import "../../.toolchain/simple/lib/time.simp";
+
+fn sql(db: Db, text: str) -> bool {
+    let e = db_exec(db, text);
+    if (e != ok) { print("FAIL sql: " + e.msg + ": " + text); return false; }
+    return true;
+}
+
+fn show_project(label: str, p: Project, found: bool) {
+    print(label + ": found " + str(found) + " id " + str(p.id) + " name [" + p.name + "] repo [" + p.repo + "] base [" + p.base +
+        "] tip [" + p.tip + "] goal [" + p.goal + "] test [" + p.test_cmd + "] setup [" + p.setup_cmd + "] copy [" + p.copy_cmd +
+        "] warm " + str(p.warm) + " state [" + p.state + "]");
+}
+
+fn show_decisions(label: str, db: Db, project_id: int) {
+    let ds = decisions_now(db, project_id);
+    let mut lines = list str;
+    for (i in 0..len(ds)) { push(lines, decision_line(ds[i])); }
+    print(label + ": " + str(len(ds)) + " [" + str_join(lines, "; ") + "]");
+}
+
+fn show_landing(label: str, l: Landing, found: bool) {
+    print(label + ": found " + str(found) + " id " + str(l.id) + " project " + str(l.project_id) + " task " + str(l.task_id) +
+        " worker [" + l.worker + "] last " + str(l.last) + " what [" + l.what + "] base [" + l.base + "] tree [" + l.tree +
+        "] state [" + l.state + "] approved " + str(l.approved) + " commit [" + l.commit_id + "] files " + str(l.files) +
+        " detail [" + l.detail + "]");
+}
+
+fn make_task(db: Db, project_id: int, title: str, after: list int) -> int {
+    let mut t = task_none();
+    t.repo = "/repo";
+    t.base = "0123456789abcdef0123456789abcdef01234567";
+    t.instructions = "do " + title;
+    t.title = title;
+    t.project_id = project_id;
+    let (id, e) = task_create_after(db, t, after);
+    if (e != ok) { print("FAIL task: " + e.msg); }
+    return id;
+}
+
+fn main() -> int {
+    let (tmp, te) = make_temp_dir("agentnet-brain-");
+    if (te != ok) { print("FAIL temp: " + te.msg); return 1; }
+    let (db, oe) = db_open_state(db_path(tmp));
+    if (oe != ok) { print("FAIL open: " + oe.msg); return 1; }
+
+    let base = "1111111111111111111111111111111111111111";
+    let tree = "2222222222222222222222222222222222222222";
+
+    // plain_line: line breaks and control characters separate words, empty
+    // text stays empty, and a cut inside a multi-byte character backs up.
+    print("plain line breaks: [" + plain_line("one\ntwo\r\nthree", 80) + "]");
+    print("plain controls: [" + plain_line("a" + chr(0) + "b" + chr(27) + "c" + chr(127) + "d", 80) + "]");
+    print("plain trim: [" + plain_line("  one  \n\n\t two ", 80) + "]");
+    print("plain empty: [" + plain_line("", 80) + "], whitespace only: [" + plain_line(" \n\t ", 80) + "]");
+    let cut2 = plain_line("abécdx", 6);
+    print("plain cut in two-byte: [" + cut2 + "], length " + str(len(cut2)));
+    let cut3 = plain_line("ab名cdx", 7);
+    print("plain cut in three-byte: [" + cut3 + "], length " + str(len(cut3)));
+
+    // Projects: insert, get by id, get by name, and a name that isn't there.
+    let mut p = project_none();
+    p.name = "alpha";
+    p.repo = "/repos/alpha";
+    p.base = base;
+    p.tip = tree;
+    p.goal = "ship alpha";
+    p.test_cmd = "make test";
+    p.setup_cmd = "make setup";
+    p.copy_cmd = "make copy";
+    let (pid, pe) = project_insert(db, p);
+    print("project insert: id " + str(pid) + ", ok " + str(pe == ok));
+    let (pg, pg_found) = project_get(db, pid);
+    show_project("project get", pg, pg_found);
+    let (pn, pn_found) = project_named(db, "alpha");
+    show_project("project named alpha", pn, pn_found);
+    let (pm, pm_found) = project_named(db, "missing");
+    show_project("project named missing", pm, pm_found);
+
+    let mut p2 = project_none();
+    p2.name = "beta";
+    p2.repo = "/repos/beta";
+    p2.base = base;
+    p2.tip = tree;
+    p2.goal = "ship beta";
+    let (pid2, pe2) = project_insert(db, p2);
+    print("second project insert: id " + str(pid2) + ", ok " + str(pe2 == ok));
+    let (pn2, pn2_found) = project_named(db, "beta");
+    print("project named beta: found " + str(pn2_found) + ", id " + str(pn2.id) + ", goal [" + pn2.goal + "]");
+
+    // Decisions: new topic, same topic replaced, and case does not distinguish
+    // the topic.
+    let (was1, d1) = decide(db, pid, "storage", "redis", "fast");
+    print("decide new: was [" + was1 + "], ok " + str(d1 == ok));
+    show_decisions("after new", db, pid);
+    let (was2, d2) = decide(db, pid, "storage", "memcached", "simpler");
+    print("decide same topic: was [" + was2 + "], ok " + str(d2 == ok));
+    show_decisions("after replace", db, pid);
+    let (was3, d3) = decide(db, pid, "Storage", "sqlite", "");
+    print("decide different case: was [" + was3 + "], ok " + str(d3 == ok));
+    show_decisions("after case", db, pid);
+
+    // Lessons: the same one twice is kept once, and past 30 the oldest go.
+    let (lf1, le1) = learn(db, pid2, "w1", "lesson 1");
+    let ls1 = lessons_now(db, pid2);
+    print("learn first: fresh " + str(lf1) + ", ok " + str(le1 == ok) + ", now " + str(len(ls1)) +
+        " [" + ls1[0].text + " by " + ls1[0].worker + "]");
+    let (lf2, le2) = learn(db, pid2, "w2", "lesson 1");
+    let ls2 = lessons_now(db, pid2);
+    print("learn same again: fresh " + str(lf2) + ", ok " + str(le2 == ok) + ", now " + str(len(ls2)));
+    let mut fresh = 0;
+    for (i in 2..36) {
+        let (lf, le) = learn(db, pid2, "w" + str(i), "lesson " + str(i));
+        if (lf) { fresh = fresh + 1; }
+        if (le != ok) { print("FAIL learn: " + le.msg); }
+    }
+    print("learn 2..35: fresh " + str(fresh));
+    let ls = lessons_now(db, pid2);
+    let mut texts = list str;
+    for (i in 0..len(ls)) { push(texts, ls[i].text); }
+    print("lessons now: " + str(len(ls)) + " [" + str_join(texts, ", ") + "]");
+
+    // Landings: add, get, set state and detail, and list through a WHERE tail.
+    let mut l = landing_none();
+    l.project_id = pid;
+    l.task_id = 10;
+    l.worker = "w1";
+    l.last = true;
+    l.what = "add the login page";
+    l.base = base;
+    l.tree = tree;
+    l.files = 3;
+    let (lid, lae) = landing_add(db, l);
+    print("landing add: id " + str(lid) + ", ok " + str(lae == ok));
+    let (lg, lg_found) = landing_get(db, lid);
+    show_landing("landing get", lg, lg_found);
+    let lse = landing_set(db, lid, "landed", "merged cleanly");
+    let (lg2, lg2_found) = landing_get(db, lid);
+    print("landing set: ok " + str(lse == ok));
+    show_landing("landing get after set", lg2, lg2_found);
+
+    let mut l2 = landing_none();
+    l2.project_id = pid;
+    l2.task_id = 11;
+    l2.worker = "w2";
+    l2.what = "drop the old login\npage";
+    l2.base = base;
+    l2.files = 1;
+    let (lid2, lae2) = landing_add(db, l2);
+    let lse2 = landing_set(db, lid2, "refused", "clashes with the new login");
+    print("second landing add: id " + str(lid2) + ", ok " + str(lae2 == ok) + ", set ok " + str(lse2 == ok));
+    let (lg3, lg3_found) = landing_get(db, lid2);
+    show_landing("second landing", lg3, lg3_found);
+    let by_project = landings_by(db, "WHERE project_id = " + str(pid) + " ORDER BY id");
+    print("landings by project: " + str(len(by_project)));
+    for (i in 0..len(by_project)) {
+        print("  " + str(by_project[i].id) + " " + by_project[i].state + " last " + str(by_project[i].last) + " task " +
+            str(by_project[i].task_id) + " what [" + by_project[i].what + "] detail [" + by_project[i].detail + "]");
+    }
+    let (lmiss, lmiss_found) = landing_get(db, 999);
+    show_landing("landing missing", lmiss, lmiss_found);
+
+    // A project with three pieces: one done, one running with a change and a
+    // landed part, and one queued after the running piece.
+    let mut p3 = project_none();
+    p3.name = "gamma";
+    p3.repo = "/repos/gamma";
+    p3.base = base;
+    p3.tip = tree;
+    p3.goal = "Build the report";
+    let (pid3, pe3) = project_insert(db, p3);
+    print("third project insert: id " + str(pid3) + ", ok " + str(pe3 == ok));
+
+    let t_done = make_task(db, pid3, "write the parser", list int);
+    let t_run = make_task(db, pid3, "build the report", list int);
+    let mut after_run = list int;
+    push(after_run, t_run);
+    let t_queue = make_task(db, pid3, "queue the report", after_run);
+
+    let _u1 = sql(db, "UPDATE tasks SET state = 'done', worker = 'w1', verify = 'passed: make test' WHERE id = " + str(t_done));
+    let _u2 = sql(db, "UPDATE tasks SET state = 'running', worker = 'w2' WHERE id = " + str(t_run));
+    let _u3 = sql(db, "INSERT INTO touches (task_id, path, kind, at) VALUES (" + str(t_run) + ", 'src/app.simp', 'edit', " + str(unix_ms()) + ")");
+
+    let mut part = landing_none();
+    part.project_id = pid3;
+    part.task_id = t_run;
+    part.worker = "w2";
+    part.last = true;
+    part.what = "the report skeleton";
+    part.base = base;
+    part.tree = tree;
+    part.files = 2;
+    let (part_id, part_e) = landing_add(db, part);
+    let part_se = landing_set(db, part_id, "landed", "on team");
+    print("running piece's landed part: ok " + str(part_e == ok && part_se == ok));
+
+    let ts = tasks_of(db, pid3);
+    print("piece states:");
+    for (i in 0..len(ts)) {
+        print("  piece " + str(ts[i].id) + " " + ts[i].title + ": " + piece_state(db, ts[i]));
+    }
+
+    let (_was_bd, _bd) = decide(db, pid3, "layout", "one file per screen", "keeps changes small");
+    let (_fresh_bl, _bl) = learn(db, pid3, "w2", "the test runner needs make check to pass");
+    let (p_gamma, p_gamma_found) = project_get(db, pid3);
+    let (t_running, t_running_found, _tre) = task_get(db, t_run);
+    print("brief for piece " + str(t_running.id) + " (project found " + str(p_gamma_found) + ", task found " + str(t_running_found) + "):");
+    print(brief_text(db, p_gamma, t_running));
+
+    let _c = db_close(db);
+    let re = remove_tree(tmp);
+    print("cleaned up: " + str(re == ok));
+    return 0;
+}

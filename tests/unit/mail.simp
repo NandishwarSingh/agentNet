@@ -1,0 +1,93 @@
+// Reading untrusted mail files, commit ids, mail file numbers, and writing
+// a file whole through a temporary name.
+import "../../src/mail.simp";
+import "../../.toolchain/simple/lib/bytes.simp";
+import "../../.toolchain/simple/lib/fs.simp";
+import "../../.toolchain/simple/lib/process.simp";
+import "../../.toolchain/simple/lib/strings.simp";
+import "../../.toolchain/simple/lib/time.simp";
+
+fn make_link(target: str, link: str) -> bool {
+    let mut args = list str;
+    push(args, "-s");
+    push(args, target);
+    push(args, link);
+    let (_out, code, e) = proc_run("/bin/ln", args, list str);
+    return e == ok && code == 0;
+}
+
+fn make_fifo(path: str) -> bool {
+    let mut args = list str;
+    push(args, path);
+    let (_out, code, e) = proc_run("/usr/bin/mkfifo", args, list str);
+    return e == ok && code == 0;
+}
+
+fn main() -> int {
+    let (tmp, te) = make_temp_dir("agentnet-mail-");
+    if (te != ok) { print("FAIL temp: " + te.msg); return 1; }
+
+    let _w1 = write_file(tmp + "/normal.txt", "hello from mail");
+    print("normal file: [" + read_untrusted(tmp + "/normal.txt", 100) + "]");
+    print("normal file, short limit: [" + read_untrusted(tmp + "/normal.txt", 5) + "]");
+    let _w2 = write_file(tmp + "/big.txt", str_repeat("0123456789", 10));
+    print("over the limit: [" + read_untrusted(tmp + "/big.txt", 25) + "]");
+
+    let _w3 = write_file(tmp + "/target.txt", "behind the link");
+    let linked = make_link(tmp + "/target.txt", tmp + "/link.txt");
+    print("symlink made: " + str(linked) + ", read: [" + read_untrusted(tmp + "/link.txt", 100) + "]");
+
+    let fifo = tmp + "/pipe";
+    let fifo_made = make_fifo(fifo);
+    let t0 = now_ms();
+    let from_fifo = read_untrusted(fifo, 100);
+    let t1 = now_ms();
+    print("fifo made: " + str(fifo_made) + ", read: [" + from_fifo + "], at once: " + str(t1 - t0 < 1000));
+
+    let _d = mkdir_p(tmp + "/folder");
+    print("folder: [" + read_untrusted(tmp + "/folder", 100) + "]");
+    print("missing: [" + read_untrusted(tmp + "/not-there", 100) + "]");
+
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    print("commit 40 hex: " + str(is_commit_id(sha)));
+    print("commit 39: " + str(is_commit_id(substr(sha, 0, 39))));
+    print("commit 41: " + str(is_commit_id(sha + "0")));
+    print("commit upper: " + str(is_commit_id(str_to_upper(sha))));
+    print("commit non-hex letter: " + str(is_commit_id("g" + substr(sha, 1, 40))));
+    print("commit empty: " + str(is_commit_id("")));
+
+    print("ask 3: " + str(mail_number("ask-3.txt", "ask-", ".txt")));
+    print("land 42: " + str(mail_number("land-42.txt", "land-", ".txt")));
+    print("learned 7: " + str(mail_number("learned-7.txt", "learned-", ".txt")));
+    print("ask negative: " + str(mail_number("ask--3.txt", "ask-", ".txt")));
+    print("ask trailing sign: " + str(mail_number("ask-3-.txt", "ask-", ".txt")));
+    print("ask leading zeros: " + str(mail_number("ask-003.txt", "ask-", ".txt")));
+    print("ask long 10 digits: " + str(mail_number("ask-1234567890.txt", "ask-", ".txt")));
+    print("ask 9 digits: " + str(mail_number("ask-123456789.txt", "ask-", ".txt")));
+    print("ask letters: " + str(mail_number("ask-abc.txt", "ask-", ".txt")));
+    print("ask mixed: " + str(mail_number("ask-1a.txt", "ask-", ".txt")));
+    print("ask empty number: " + str(mail_number("ask-.txt", "ask-", ".txt")));
+    print("ask wrong suffix: " + str(mail_number("ask-3.bin", "ask-", ".txt")));
+
+    let text = "line one\nline two\twith \"quotes\" and \\ done";
+    let we = write_whole(tmp + "/whole.txt", text);
+    let (got, ge) = read_file(tmp + "/whole.txt");
+    print("write whole: ok " + str(we == ok) + ", matches " + str(ge == ok && got == text) + ", length " + str(len(got)) +
+        ", temp left " + str(path_exists(tmp + "/whole.txt.new")));
+
+    let _old = write_file(tmp + "/whole.txt", "old contents");
+    let we2 = write_whole(tmp + "/whole.txt", "replaced completely");
+    let (got2, ge2) = read_file(tmp + "/whole.txt");
+    print("overwrite whole: ok " + str(we2 == ok) + ", matches " + str(ge2 == ok && got2 == "replaced completely") +
+        ", temp left " + str(path_exists(tmp + "/whole.txt.new")));
+
+    let big_text = str_repeat("0123456789", 5000);
+    let we3 = write_whole(tmp + "/big-whole.txt", big_text);
+    let (got3, ge3) = read_file(tmp + "/big-whole.txt");
+    print("large whole: ok " + str(we3 == ok) + ", matches " + str(ge3 == ok && got3 == big_text) + ", length " + str(len(got3)) +
+        ", temp left " + str(path_exists(tmp + "/big-whole.txt.new")));
+
+    let re = remove_tree(tmp);
+    print("cleaned up: " + str(re == ok));
+    return 0;
+}

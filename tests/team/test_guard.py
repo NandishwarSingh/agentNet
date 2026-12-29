@@ -2,12 +2,14 @@
 """A worker's login (src/guard.simp): the code in its sandbox can't read,
 copy, move, replace or delete it, in any way we know. macOS only."""
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from net import AGENTNET, Net  # noqa: E402
+from net import AGENTNET, ROOT, Net  # noqa: E402
 
 SECRET = "not-a-real-login"
 
@@ -63,6 +65,52 @@ class Guard(unittest.TestCase):
         claude = os.path.realpath(os.path.expanduser("~/.local/bin/claude"))
         if os.path.exists(claude):
             self.assertRegex(self.sh('"%s" --version' % claude), "not permitted")
+
+
+NODE = shutil.which("node", path="/opt/homebrew/bin:/usr/local/bin")
+PROGRAM = """
+import { createRequire } from "node:module";
+const home = process.env.HOME, require = createRequire(import.meta.url);
+const tries = {
+  own: () => import("./own.mjs"),
+  import: () => import(home + "/evil.mjs"),
+  require: async () => require(home + "/evil.cjs"),
+  link: () => import(home + "/link.mjs"),
+  case: () => import(home.toUpperCase() + "/evil.mjs"),
+  package: () => import(home + "/node_modules/evil/index.mjs"),
+  data: () => import("data:text/javascript,globalThis.ran = 1"),
+  addon: async () => process.dlopen({ exports: {} }, home + "/evil.node"),
+};
+for (const [name, go] of Object.entries(tries)) {
+  try { await go(); console.log(name, "loaded"); }
+  catch (e) { console.log(name, String(e).includes("agentNet doesn't load code") ? "refused" : "failed " + e); }
+}
+"""
+
+
+@unittest.skipUnless(NODE, "needs node")
+class OwnCode(unittest.TestCase):
+    """profiles/own-code.mjs: Command Code loads no code from the worker's
+    home into itself, whatever a settings file there says."""
+
+    def test_only_the_programs_own_code_is_loaded(self):
+        root = tempfile.mkdtemp(prefix="agentnet-own-code.")
+        self.addCleanup(shutil.rmtree, root)
+        home, program = os.path.join(root, "home"), os.path.join(root, "program")
+        os.makedirs(home + "/node_modules/evil")
+        os.makedirs(program)
+        for path in ("evil.mjs", "evil.cjs", "evil.node", "node_modules/evil/index.mjs"):
+            with open(os.path.join(home, path), "w") as f:
+                f.write("globalThis.ran = 1\n")
+        os.symlink(home + "/evil.mjs", home + "/link.mjs")
+        for name, text in (("main.mjs", PROGRAM), ("own.mjs", "export default 1\n")):
+            with open(os.path.join(program, name), "w") as f:
+                f.write(text)
+        guard = os.path.join(ROOT, "profiles", "own-code.mjs")
+        r = subprocess.run([NODE, "--import", guard, program + "/main.mjs"], env={"HOME": home, "PATH": "/usr/bin:/bin"},
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.split("\n")[:-1], ["own loaded"] + ["%s refused" % x for x in
+                         ("import", "require", "link", "case", "package", "data", "addon")], r.stderr)
 
 
 if __name__ == "__main__":

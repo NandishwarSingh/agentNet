@@ -273,6 +273,8 @@ fn command_code_run_cmd(start: list str, prompt: str, o: RunOpts) -> list str {
     push(cmd, str(o.max_turns));
     push(cmd, "--skip-onboarding");
     push(cmd, "--yolo");
+    // no mods or plugins: they'd run inside the program, next to its login
+    push(cmd, "--safe-mode");
     if (o.model != "") { push(cmd, "--model"); push(cmd, o.model); }
     if (o.effort != "") { push(cmd, "--effort"); push(cmd, o.effort); }
     if (o.resume != "") { push(cmd, "--resume"); push(cmd, o.resume); }

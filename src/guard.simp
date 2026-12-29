@@ -12,6 +12,12 @@
 //     gets a copy of node of its own under another name, outside every
 //     worker's reach; the node on PATH stays for the code.
 //
+//   - The program loads code by itself: mods, plugins, a provider module that
+//     a settings file names. All of that can be written by a worker's code,
+//     so Command Code starts in its safe mode and with a hook in node that
+//     refuses code from the home (profiles/own-code.mjs). Claude Code reads
+//     no settings from the home or the repo (claude.simp): one line there
+//     could send its login to another server.
 //   - The program has file tools of its own, which the model can point at
 //     anything. The hook around every tool (hook.simp) refuses the ones
 //     that would read a login (reads_login).
@@ -27,6 +33,7 @@ import "mail.simp";
 import "paths.simp";
 import "sandbox.simp";
 import "../.toolchain/simple/lib/bytes.simp";
+import "../build/gen/profiles.simp";
 
 // Where each program keeps its login, in the home, with the folder it's in.
 fn login_folders() -> list str { let mut f = list str; push(f, "/.commandcode"); push(f, "/.claude"); return f; }
@@ -75,19 +82,34 @@ fn guarded_node() -> str {
     return real;
 }
 
+// The file node loads before Command Code, "" when it can't be written.
+fn own_code_file(node: str) -> str {
+    let path = parent_dir(parent_dir(node)) + "/own-code.mjs";
+    let want = profile_own_code();
+    let (have, _he) = read_file(path);
+    if (have != want && write_whole(path, want) != ok) { return ""; }
+    return path;
+}
+
 // How Command Code is started: its script with agentNet's node. A test's
 // stand-in is in the worker's home, and AGENTNET_HOME_PROGRAMS=1 says to
 // take it from there.
 fn command_code_start(home: str) -> list str {
     let mut start = list str;
     let (own, _h) = env("AGENTNET_HOME_PROGRAMS");
+    if (own == "1" && path_exists(home + "/.local/bin/command-code")) { push(start, home + "/.local/bin/command-code"); return start; }
     let script = found_on_path("command-code");
-    if (own != "1" && str_ends_with(script, "js")) {
+    if (str_ends_with(script, "js")) {
         let node = guarded_node();
-        if (node != "") { push(start, node); push(start, script); return start; }
+        if (node != "") {
+            let own_code = own_code_file(node);
+            if (own_code != "") {
+                push(start, node); push(start, "--import"); push(start, own_code); push(start, script);
+                return start;
+            }
+        }
     }
-    if (own == "1" && path_exists(home + "/.local/bin/command-code")) { push(start, home + "/.local/bin/command-code"); }
-    else { push(start, "command-code"); }
+    push(start, "command-code");
     return start;
 }
 
@@ -123,7 +145,14 @@ fn guard_policy(home: str) -> str {
     let node = guarded_node();
     if (node != "" && policy_safe_path(node)) {
         only = only + " (require-not (process-path \"" + node + "\"))";
-        s = s + "(allow file-read* (subpath \"" + parent_dir(parent_dir(node)) + "\"))\n" +
+        // node looks at every folder on the way to a file it loads
+        let folder = parent_dir(parent_dir(node));
+        let mut i = 1;
+        while (i < len(folder)) {
+            if (folder[i] == '/') { s = s + "(allow file-read-metadata (literal \"" + substr(folder, 0, i) + "\"))\n"; }
+            i = i + 1;
+        }
+        s = s + "(allow file-read* (subpath \"" + folder + "\"))\n" +
             "(deny process-exec* (require-all (literal \"" + node + "\") (require-not (process-path \"/usr/bin/sandbox-exec\"))))\n";
     }
     let (claude, ce) = claude_exe();

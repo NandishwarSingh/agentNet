@@ -12,7 +12,7 @@ Several pieces that touch each other: project_new, then task_create with project
 - Then run `agentNet wait <task>...` in Bash with run_in_background for what you queued. It ends when one needs you, so go on with your own work; don't poll. Run it again for the ones still going.
 
 When it wakes you:
-- "passed its check": read task_result, then git apply the diff file. For a project the part is on the team's branch already; read it there, and bring everything over with project_diff at the end. A passed check only means the test command passed.
+- "passed its check": read task_result, then git apply the diff file. For a project the part is on the team's branch already; read it there, and bring everything over with project_diff at the end. A passed check only means the test command passed, in the sandbox: run it once more here after applying, before you commit.
 - "asks" or "needs an answer": answer with task_answer if the owner's request settles it or it's a small technical choice, with project_decide if others need it too; otherwise ask the owner. task_answer also reaches a task that's still running.
 - "waits for you to look at": read that part's diff, then landing_decide.
 - "failed": send it back with specific feedback (task_answer), or fix it yourself if that's quicker. "Couldn't be checked": the sandbox refused something the test needs; run the test yourself.
